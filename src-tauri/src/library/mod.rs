@@ -1,6 +1,7 @@
 use std::{
     fs,
     path::Path,
+    sync::{Mutex, MutexGuard},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -12,10 +13,20 @@ use uuid::Uuid;
 
 use crate::database::MetadataDatabase;
 
-const STORE_FILE: &str = "libraries.json";
+pub(crate) const STORE_FILE: &str = "libraries.json";
 const STORE_KEY_SCHEMA_VERSION: &str = "schemaVersion";
 const STORE_KEY_LIBRARIES: &str = "libraries";
 const SCHEMA_VERSION: u8 = 1;
+
+// StoreExt synchronizes individual keys. A scan finishing during a folder
+// addition/removal must not write an earlier snapshot of the entire list.
+static LIBRARY_WRITES: Mutex<()> = Mutex::new(());
+
+fn lock_library_writes() -> Result<MutexGuard<'static, ()>, LibraryCommandError> {
+    LIBRARY_WRITES
+        .lock()
+        .map_err(|_| LibraryCommandError::persistence("Library store unavailable"))
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,6 +91,7 @@ pub fn folder_selection(path: &Path) -> Result<FolderSelection, LibraryCommandEr
 
 pub fn create_library_record(app: &AppHandle, path: &str) -> Result<Library, LibraryCommandError> {
     let selection = folder_selection(Path::new(path))?;
+    let _guard = lock_library_writes()?;
     let mut libraries = list_library_records(app)?;
 
     if libraries
@@ -109,6 +121,7 @@ pub fn create_library_record(app: &AppHandle, path: &str) -> Result<Library, Lib
 }
 
 pub fn remove_library_record(app: &AppHandle, id: &str) -> Result<(), LibraryCommandError> {
+    let _guard = lock_library_writes()?;
     let mut libraries = list_library_records(app)?;
     let original_length = libraries.len();
     libraries.retain(|library| library.id != id);
@@ -137,6 +150,7 @@ pub fn update_library_image_count(
     id: &str,
     image_count: Option<u32>,
 ) -> Result<Option<Library>, LibraryCommandError> {
+    let _guard = lock_library_writes()?;
     let mut libraries = list_library_records(app)?;
     let Some(library) = libraries.iter_mut().find(|library| library.id == id) else {
         return Ok(None);
@@ -169,7 +183,10 @@ pub fn list_library_records(app: &AppHandle) -> Result<Vec<Library>, LibraryComm
     Ok(libraries)
 }
 
-fn save_library_records(app: &AppHandle, libraries: &[Library]) -> Result<(), LibraryCommandError> {
+pub(crate) fn save_library_records(
+    app: &AppHandle,
+    libraries: &[Library],
+) -> Result<(), LibraryCommandError> {
     let store = app
         .store(STORE_FILE)
         .map_err(|error| LibraryCommandError::persistence(error.to_string()))?;

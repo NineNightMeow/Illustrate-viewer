@@ -69,6 +69,8 @@ let requestSequence = 0;
 export const useViewerStore = defineStore("viewer", {
   state: () => ({
     context: null as ViewerResultContext | null,
+    historyPosition: null as number | null,
+    historyContexts: new Map<number, ViewerResultContext>(),
     sourcePath: null as string | null,
     sourceImageId: null as string | null,
     isLoading: false,
@@ -96,6 +98,7 @@ export const useViewerStore = defineStore("viewer", {
       if (!resultImageIds.includes(input.activeImageId)) return;
 
       requestSequence += 1;
+      this.historyPosition = null;
       this.context = {
         ...input,
         resultImageIds,
@@ -109,6 +112,22 @@ export const useViewerStore = defineStore("viewer", {
       this.hasError = false;
       this.errorCode = null;
       this.resetTransform();
+    },
+    enterHistoryPosition(position: number) {
+      // The source page consumes context on return. Keep the result order for Forward
+      // without serializing large image lists into browser history.
+      if (this.historyPosition !== null) {
+        this.close();
+        this.context = this.historyContexts.get(position) ?? null;
+      }
+      this.historyPosition = position;
+      if (!this.context) return;
+      this.historyContexts.delete(position);
+      this.historyContexts.set(position, this.context);
+      if (this.historyContexts.size > 8) {
+        const oldest = this.historyContexts.keys().next().value;
+        if (oldest !== undefined) this.historyContexts.delete(oldest);
+      }
     },
     selectImage(imageId: string) {
       if (!this.context?.resultImageIds.includes(imageId)) return;

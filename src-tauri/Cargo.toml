@@ -1,6 +1,6 @@
 [package]
 name = "illustrate-viewer"
-version = "0.1.0"
+version = "0.1.1"
 description = "Illustrate Viewer desktop application"
 authors = ["NineNightMeow", "HSP-hapy"]
 license = "MIT"
@@ -21,7 +21,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

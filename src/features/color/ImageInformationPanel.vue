@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import AnalysisCoverage from "../metadata/AnalysisCoverage.vue";
 import { LoaderCircle, Pipette, RefreshCw, Tags, X } from "lucide-vue-next";
 import type { Color, ImageColorMetadata } from "./colorApi";
 import type { DuplicateCandidatePage } from "../fingerprint/fingerprintApi";
@@ -227,6 +228,7 @@ function formatAspectRatio(width: number | null, height: number | null) {
         <h3 id="duplicate-information-title">{{ $t('viewer.duplicateInformation') }}</h3>
         <span v-if="duplicateSummary">{{ duplicateSummary.totalCount }}</span>
       </div>
+      <AnalysisCoverage v-if="open && duplicateSummary" kind="fingerprint" />
       <p v-if="hasDuplicatesError" class="image-information__message image-information__message--error" role="status">
         {{ $t('viewer.duplicateAnalysisFailed') }}
       </p>

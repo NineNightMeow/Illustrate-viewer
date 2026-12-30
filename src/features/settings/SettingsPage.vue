@@ -19,7 +19,7 @@ import logoUrl from "../../../logos/logo.png";
 const { t } = useI18n();
 const appStore = useAppStore();
 const activeCategory = ref("appearance");
-const appVersion = ref("0.1.0");
+const appVersion = ref("0.1.1");
 const shortcutCategoryKeys: Record<Exclude<ShortcutScope, "search">, string> = {
   global: "global",
   gallery: "gallery",
@@ -162,6 +162,7 @@ const liquidGlassIntensityOptions = computed(() => [
 
 const languageOptions = computed(() => [
   { value: "zh-CN", label: t("settings.languageChinese") },
+  { value: "zh-TW", label: t("settings.languageTraditionalChinese") },
   { value: "ja-JP", label: t("settings.languageJapanese") },
   { value: "en-US", label: t("settings.languageEnglish") },
 ]);

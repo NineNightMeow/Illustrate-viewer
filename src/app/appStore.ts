@@ -66,7 +66,7 @@ function isTheme(value: unknown): value is AppTheme {
 }
 
 function isLocale(value: unknown): value is AppLocale {
-  return value === "zh-CN" || value === "ja-JP" || value === "en-US";
+  return value === "zh-CN" || value === "zh-TW" || value === "ja-JP" || value === "en-US";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

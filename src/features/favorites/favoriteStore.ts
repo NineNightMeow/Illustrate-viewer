@@ -27,6 +27,8 @@ export const useFavoriteStore = defineStore("favorite", {
   state: () => ({
     favoriteIds: [] as string[],
     pendingIds: [] as string[],
+    loadSequence: 0,
+    writeRevision: 0,
     isLoading: false,
     error: null as FavoriteErrorCode | null,
   }),
@@ -40,24 +42,42 @@ export const useFavoriteStore = defineStore("favorite", {
     async load() {
       if (!isTauriEnvironment) return [] as ImageAsset[];
 
+      const request = ++this.loadSequence;
       this.isLoading = true;
       this.error = null;
       try {
-        const assets = await listFavorites();
-        this.favoriteIds = assets.map((asset) => asset.id);
+        let revision: number;
+        let assets: ImageAsset[];
+        do {
+          revision = this.writeRevision;
+          assets = await listFavorites();
+          if (request !== this.loadSequence) return assets;
+        } while (revision !== this.writeRevision);
+
+        // Keep optimistic changes made before or during this read.
+        const ids = new Set(assets.map((asset) => asset.id));
+        for (const id of this.pendingIds) {
+          if (this.isFavorite(id)) ids.add(id);
+          else ids.delete(id);
+        }
+        this.favoriteIds = [...ids];
         return assets;
       } catch (error) {
-        this.error = errorCode(error);
+        if (request === this.loadSequence) this.error = errorCode(error);
         return [] as ImageAsset[];
       } finally {
-        this.isLoading = false;
+        if (request === this.loadSequence) this.isLoading = false;
       }
     },
     async toggle(imageId: string) {
-      if (!isTauriEnvironment || this.isPending(imageId)) return this.isFavorite(imageId);
+      if (this.isPending(imageId)) return this.isFavorite(imageId);
+      if (!isTauriEnvironment) {
+        this.error = "favorite_persistence_failed";
+        return this.isFavorite(imageId);
+      }
 
-      const wasFavorite = this.isFavorite(imageId);
-      const previousIds = this.favoriteIds;
+      const index = this.favoriteIds.indexOf(imageId);
+      const wasFavorite = index !== -1;
       this.favoriteIds = wasFavorite
         ? this.favoriteIds.filter((id) => id !== imageId)
         : [...this.favoriteIds, imageId];
@@ -68,9 +88,11 @@ export const useFavoriteStore = defineStore("favorite", {
         if (wasFavorite) await removeFavorite(imageId);
         else await addFavorite(imageId);
       } catch (error) {
-        this.favoriteIds = previousIds;
+        if (wasFavorite) this.favoriteIds.splice(index, 0, imageId);
+        else this.favoriteIds = this.favoriteIds.filter((id) => id !== imageId);
         this.error = errorCode(error);
       } finally {
+        this.writeRevision += 1;
         this.pendingIds = this.pendingIds.filter((id) => id !== imageId);
       }
 

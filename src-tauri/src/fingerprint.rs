@@ -16,7 +16,7 @@ use crate::{
         FingerprintMetadataError, ImageFingerprint, MetadataDatabase, MetadataDatabaseError,
     },
     scanner::ImageAsset,
-    thumbnail::{prepare_image_asset, ThumbnailCommandError, ThumbnailRequest},
+    thumbnail::{resolve_image_source, ThumbnailCommandError, ThumbnailRequest},
 };
 
 pub const PERCEPTUAL_HASH_ALGORITHM_VERSION: u32 = 1;
@@ -204,12 +204,12 @@ fn prepare_fingerprint_source(
     app: &AppHandle,
     database: &MetadataDatabase,
     image_id: &str,
-) -> Result<String, FingerprintError> {
+) -> Result<std::path::PathBuf, FingerprintError> {
     let asset = database
         .find_image_asset(image_id)
         .map_err(FingerprintError::metadata)?
         .ok_or_else(FingerprintError::image_not_found)?;
-    prepare_image_asset(
+    resolve_image_source(
         app,
         &ThumbnailRequest {
             image_id: asset.id,

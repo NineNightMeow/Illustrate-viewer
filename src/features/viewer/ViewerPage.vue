@@ -30,7 +30,8 @@ import {
 } from "../../shared/imageViewport";
 import { useLibraryStore } from "../library/libraryStore";
 import { useThumbnailStore } from "../library/thumbnailStore";
-import { openReferenceWindow } from "../reference/referenceWindowApi";
+import { useReferenceWindowStore } from "../reference/referenceWindowStore";
+import { useFavoriteStore } from "../favorites/favoriteStore";
 import {
   analyzeImageColors,
   getImageColorMetadata,
@@ -54,6 +55,7 @@ import {
   type DuplicateCandidatePage,
 } from "../fingerprint/fingerprintApi";
 import { useViewerStore, type ViewerBackground } from "./viewerStore";
+import { useAnalysisStore } from "../metadata/analysisStore";
 import AddToCollectionDialog from "../collections/AddToCollectionDialog.vue";
 import TagAssignmentDialog from "../tags/TagAssignmentDialog.vue";
 import { listImageTags } from "../tags/tagApi";
@@ -78,6 +80,11 @@ const router = useRouter();
 const libraryStore = useLibraryStore();
 const thumbnailStore = useThumbnailStore();
 const viewerStore = useViewerStore();
+const historyPosition = router.options.history.state.position;
+if (typeof historyPosition === "number") viewerStore.enterHistoryPosition(historyPosition);
+const analysis = useAnalysisStore();
+const referenceWindowStore = useReferenceWindowStore();
+const favoriteStore = useFavoriteStore();
 const tagStore = useTagStore();
 const imageFailed = ref(false);
 const previewFailed = ref(false);
@@ -124,6 +131,10 @@ const currentLibraryAssets = computed(() => currentLibraryId.value
   : []);
 const isCurrentLibraryResolved = ref(false);
 const currentAsset = computed(() => findAsset(viewerStore.currentImageId));
+const isFavorite = computed(() => !!currentAsset.value && favoriteStore.isFavorite(currentAsset.value.id));
+const favoriteLabel = computed(() => t(isFavorite.value ? "gallery.unfavorite" : "gallery.favorite"));
+const canToggleFavorite = computed(() => !!currentAsset.value && !favoriteStore.isLoading
+  && !favoriteStore.isPending(currentAsset.value.id));
 const currentIndex = computed(() => viewerStore.currentIndex);
 const previousImageId = computed(() => currentIndex.value > 0
   ? viewerStore.resultImageIds[currentIndex.value - 1] ?? null
@@ -353,6 +364,11 @@ watch(() => currentAsset.value?.id, (imageId) => {
   void loadImageMetadata(imageId, request);
 }, { immediate: true });
 
+watch(() => analysis.revisions.fingerprint, () => {
+  duplicateSummary.value = null;
+  if (informationPanelOpen.value && currentAsset.value) void loadDuplicateSummary(currentAsset.value.id);
+});
+
 watch([informationPanelOpen, () => currentAsset.value?.id], ([open, imageId]) => {
   if (open && imageId && !duplicateSummary.value && !isDuplicateSummaryLoading.value) {
     void loadDuplicateSummary(imageId);
@@ -366,6 +382,7 @@ watch(duplicateCandidates, (candidates) => {
 });
 
 onMounted(() => {
+  if (hasSession.value) void favoriteStore.load();
   if (hasSession.value && currentLibraryId.value) void libraryStore.ensureLibraryAssets(currentLibraryId.value);
   unregisterShortcuts = shortcutDispatcher.register("viewer", {
     "viewer.escape": () => {
@@ -392,6 +409,7 @@ onMounted(() => {
       });
     },
     "viewer.fullscreen": () => { void toggleFullscreen(); },
+    "viewer.favorite": toggleCurrentFavorite,
     "viewer.reference": () => {
       if (currentAsset.value) openCurrentReference();
       else return false;
@@ -861,7 +879,9 @@ function handlePointerEnd(event: PointerEvent) {
 
 function returnToGallery() {
   const context = viewerStore.complete();
-  void router.push(context?.returnPath ?? "/library");
+  const path = context?.returnPath ?? "/library";
+  if (router.options.history.state.back === path) router.back();
+  else void router.push(path);
 }
 
 function setBackground(background: ViewerBackground) {
@@ -872,7 +892,13 @@ function setBackground(background: ViewerBackground) {
 
 function openCurrentReference() {
   if (!currentAsset.value) return;
-  void openReferenceWindow(currentAsset.value).catch(() => undefined);
+  void referenceWindowStore.open(currentAsset.value);
+}
+
+function toggleCurrentFavorite() {
+  if (!currentAsset.value || !canToggleFavorite.value) return false;
+  revealControls();
+  void favoriteStore.toggle(currentAsset.value.id);
 }
 
 async function toggleFullscreen() {
@@ -1055,13 +1081,17 @@ async function refreshCurrentTags() {
             </button>
           </template>
         </AppTooltip>
-        <AppTooltip :content="$t('viewer.favorite')" side="bottom">
+        <AppTooltip :content="favoriteLabel" side="bottom">
           <template #trigger>
-            <span class="viewer-page__disabled-action" tabindex="0">
-              <button type="button" :aria-label="$t('viewer.favorite')" disabled>
-                <Heart :size="18" :stroke-width="1.8" aria-hidden="true" />
-              </button>
-            </span>
+            <button
+              type="button"
+              :aria-label="favoriteLabel"
+              :aria-pressed="isFavorite"
+              :disabled="!canToggleFavorite"
+              @click="toggleCurrentFavorite"
+            >
+              <Heart :size="18" :stroke-width="1.8" :fill="isFavorite ? 'currentColor' : 'none'" aria-hidden="true" />
+            </button>
           </template>
         </AppTooltip>
         <AppTooltip :content="$t('viewer.reference')" side="bottom">
@@ -1417,8 +1447,7 @@ async function refreshCurrentTags() {
 }
 
 .viewer-page__title-group > button,
-.viewer-page__actions > button,
-.viewer-page__actions > .viewer-page__disabled-action > button {
+.viewer-page__actions > button {
   background-color: transparent;
   border-color: transparent;
 }
@@ -1433,8 +1462,7 @@ async function refreshCurrentTags() {
   border-color: var(--iv-accent);
 }
 
-.viewer-page button:focus-visible,
-.viewer-page__disabled-action:focus-visible {
+.viewer-page button:focus-visible {
   outline: var(--iv-focus-ring-width) solid var(--iv-accent);
   outline-offset: var(--iv-space-1);
 }
@@ -1442,11 +1470,6 @@ async function refreshCurrentTags() {
 .viewer-page button:disabled {
   cursor: default;
   opacity: 0.42;
-}
-
-.viewer-page__disabled-action {
-  display: inline-flex;
-  border-radius: var(--iv-radius-sm);
 }
 
 .viewer-page__more-wrap {

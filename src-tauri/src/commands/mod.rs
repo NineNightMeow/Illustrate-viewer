@@ -1,3 +1,4 @@
+pub mod analysis;
 pub mod background;
 pub mod collection;
 pub mod color;

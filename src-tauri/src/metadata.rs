@@ -6,13 +6,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use image::{DynamicImage, ImageFormat, ImageReader};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use serde::Serialize;
 use tauri::AppHandle;
 
 use crate::{
     database::{ImageMetadata, ImageMetadataError, MetadataDatabase, MetadataDatabaseError},
-    thumbnail::{prepare_image_asset, ThumbnailCommandError, ThumbnailRequest},
+    thumbnail::{resolve_image_source, ThumbnailCommandError, ThumbnailRequest},
 };
 
 pub const METADATA_EXTRACTOR_VERSION: u32 = 2;
@@ -87,7 +87,7 @@ pub fn extract_image_metadata(
         .map_err(MetadataExtractionError::metadata)?
         .ok_or_else(MetadataExtractionError::image_not_found)?;
     let fallback_modified_at = i64::try_from(asset.modified_at).unwrap_or(0);
-    let source_path = match prepare_image_asset(
+    let source_path = match resolve_image_source(
         app,
         &ThumbnailRequest {
             image_id: asset.id.clone(),
@@ -172,10 +172,20 @@ fn extract_metadata_from_source(
     let format = reader.format().map(image_format_name).ok_or_else(|| {
         MetadataExtractionError::decode("The image format could not be identified.")
     })?;
-    let image = reader.decode().map_err(MetadataExtractionError::decode)?;
+    let decoder = reader
+        .into_decoder()
+        .map_err(MetadataExtractionError::decode)?;
+    let (width, height) = decoder.dimensions();
+    // Opaque formats only need header inspection. Alpha-capable images still
+    // require a pixel check to distinguish transparency from an opaque channel.
+    let transparent = if decoder.color_type().has_alpha() {
+        has_transparency(
+            DynamicImage::from_decoder(decoder).map_err(MetadataExtractionError::decode)?,
+        )
+    } else {
+        false
+    };
     ensure_not_cancelled(cancellation)?;
-    let width = image.width();
-    let height = image.height();
     if width == 0 || height == 0 {
         return Err(MetadataExtractionError::decode(
             "The image dimensions are invalid.",
@@ -189,7 +199,7 @@ fn extract_metadata_from_source(
         aspect_ratio: Some(f64::from(width) / f64::from(height)),
         file_size: Some(file_size),
         format: Some(format.to_owned()),
-        has_alpha: Some(has_transparency(image)),
+        has_alpha: Some(transparent),
         camera_make: None,
         camera_model: None,
         captured_at: None,

@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ArrowLeft, FolderPlus, RefreshCw, X } from "lucide-vue-next";
 import AppButton from "../../shared/components/ui/AppButton.vue";
 import AppDialog from "../../shared/components/ui/AppDialog.vue";
 import GalleryGrid from "../gallery/components/GalleryGrid.vue";
 import QuickPreviewOverlay from "../gallery/components/QuickPreviewOverlay.vue";
-import { useQuickPreviewStore } from "../gallery/quickPreviewStore";
+import { useQuickPreviewShortcuts } from "../../shared/shortcuts/useQuickPreviewShortcuts";
 import { useFavoriteStore } from "../favorites/favoriteStore";
 import { useThumbnailStore } from "../library/thumbnailStore";
 import type { ImageAsset } from "../library/types";
@@ -18,12 +18,9 @@ const router = useRouter();
 const collectionStore = useCollectionStore();
 const thumbnailStore = useThumbnailStore();
 const favoriteStore = useFavoriteStore();
-const quickPreviewStore = useQuickPreviewStore();
 const viewerStore = useViewerStore();
 const images = ref<ImageAsset[]>([]);
 const galleryGrid = ref<InstanceType<typeof GalleryGrid> | null>(null);
-const selectedImageIds = ref<string[]>([]);
-const activeImageId = ref<string | null>(null);
 const isLoading = ref(true);
 const isMissing = ref(false);
 const removalCandidate = ref<ImageAsset | null>(null);
@@ -34,13 +31,15 @@ const collectionId = computed(() =>
 const collection = computed(() =>
   collectionStore.collections.find((item) => item.id === collectionId.value) ?? null,
 );
-const previewAsset = computed(() =>
-  images.value.find((asset) => asset.id === quickPreviewStore.currentImageId) ?? null,
-);
+const {
+  quickPreviewStore, previewAsset, selectedImageIds, activeImageId, openPreview, navigatePreview, restoreSelection,
+} = useQuickPreviewShortcuts({ assets: () => images.value, galleryGrid, openFullViewer });
 
 watch(
   collectionId,
   async (id) => {
+    images.value = [];
+    quickPreviewStore.close();
     const thumbnailWindowScope = id ? `collection:${id}` : null;
     if (activeThumbnailWindowScope && activeThumbnailWindowScope !== thumbnailWindowScope) {
       await thumbnailStore.releaseThumbnailWindow(activeThumbnailWindowScope);
@@ -52,8 +51,6 @@ watch(
     const viewerContext = viewerStore.consumeReturnContext("collection", id);
     isLoading.value = true;
     isMissing.value = false;
-    images.value = [];
-    quickPreviewStore.close();
     await Promise.all([collectionStore.load(), favoriteStore.load()]);
     if (!collectionStore.collections.some((item) => item.id === id)) {
       isMissing.value = true;
@@ -62,33 +59,18 @@ watch(
     }
     images.value = await collectionStore.loadImages(id);
     isLoading.value = false;
-    if (viewerContext) {
-      const availableIds = new Set(images.value.map((asset) => asset.id));
-      selectedImageIds.value = viewerContext.selectedImageIds.filter((imageId) => availableIds.has(imageId));
-      activeImageId.value = availableIds.has(viewerContext.activeImageId)
-        ? viewerContext.activeImageId
-        : selectedImageIds.value[0] ?? null;
-      await nextTick();
-      galleryGrid.value?.restoreScrollTop(viewerContext.scrollTop);
-    }
+    if (viewerContext) await restoreSelection(viewerContext);
   },
   { immediate: true },
 );
 
 onBeforeUnmount(() => {
-  quickPreviewStore.close();
   if (activeThumbnailWindowScope) void thumbnailStore.releaseThumbnailWindow(activeThumbnailWindowScope);
 });
 
 function requestThumbnailWindow(window: { viewport: ImageAsset[]; prefetch: ImageAsset[] }) {
   if (!activeThumbnailWindowScope) return;
   void thumbnailStore.syncThumbnailWindow(activeThumbnailWindowScope, window.viewport, window.prefetch);
-}
-
-function openPreview(asset: ImageAsset) {
-  selectedImageIds.value = [asset.id];
-  activeImageId.value = asset.id;
-  void quickPreviewStore.open(asset);
 }
 
 async function openFullViewer(asset: ImageAsset) {
@@ -123,15 +105,8 @@ async function removeImage() {
   if (!asset || !collection.value) return;
   if (await collectionStore.removeImage(collection.value.id, asset.id)) {
     images.value = images.value.filter((item) => item.id !== asset.id);
-    if (quickPreviewStore.currentImageId === asset.id) quickPreviewStore.close();
     removalCandidate.value = null;
   }
-}
-
-function navigatePreview(direction: -1 | 1) {
-  const currentIndex = images.value.findIndex((asset) => asset.id === quickPreviewStore.currentImageId);
-  const nextAsset = images.value[currentIndex + direction];
-  if (nextAsset) openPreview(nextAsset);
 }
 </script>
 

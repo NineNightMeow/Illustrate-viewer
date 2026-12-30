@@ -2,6 +2,8 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "app_version",
+            "library_analysis_status",
+            "analyze_library_batch",
             "choose_custom_background",
             "prepare_custom_background",
             "clear_custom_background",
@@ -30,10 +32,14 @@ fn main() {
             "delete_collection",
             "rename_collection",
             "list_collections",
+            "list_collection_memberships",
+            "add_images_to_collections",
+            "create_collection_with_images",
             "add_image_to_collection",
             "remove_image_from_collection",
             "list_collection_images",
             "create_smart_collection",
+            "update_smart_collection",
             "delete_smart_collection",
             "rename_smart_collection",
             "list_smart_collections",

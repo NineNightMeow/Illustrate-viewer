@@ -8,7 +8,7 @@ const settings = read("src/features/settings/SettingsPage.vue");
 const routes = read("src/app/routes.ts");
 const appSidebar = read("src/shared/components/layout/Sidebar.vue");
 const tauri = read("src-tauri/src/lib.rs");
-const locales = ["src/i18n/en-US.ts", "src/i18n/zh-CN.ts", "src/i18n/ja-JP.ts"].map(read);
+const locales = ["src/i18n/en-US.ts", "src/i18n/zh-CN.ts", "src/i18n/zh-TW.ts", "src/i18n/ja-JP.ts"].map(read);
 
 function localeLeafKeys(source) {
   const keys = [];

@@ -1,27 +1,27 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, toRef, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
 import { ArrowLeft, FolderOpen, FolderPlus, RefreshCw, Tags } from "lucide-vue-next";
 import AppButton from "../../shared/components/ui/AppButton.vue";
 import AppSelect, { type AppSelectOption } from "../../shared/components/ui/AppSelect.vue";
 import { useLibraryStore } from "../library/libraryStore";
+import { useAnalysisStore } from "../metadata/analysisStore";
 import { useRecentImageStore } from "../library/recentImageStore";
 import { useThumbnailStore } from "../library/thumbnailStore";
 import type { ImageAsset } from "../library/types";
 import { deriveGalleryAssets, type GalleryFileType, type GallerySort } from "./browseAssets";
 import GalleryGrid from "./components/GalleryGrid.vue";
 import QuickPreviewOverlay from "./components/QuickPreviewOverlay.vue";
-import { useQuickPreviewStore } from "./quickPreviewStore";
 import { useGallerySelectionStore } from "./selectionStore";
 import { imageLibraryIdsFor, useViewerStore } from "../viewer/viewerStore";
-import { openReferenceWindow } from "../reference/referenceWindowApi";
+import { useReferenceWindowStore } from "../reference/referenceWindowStore";
 import { useFavoriteStore } from "../favorites/favoriteStore";
 import AddToCollectionDialog from "../collections/AddToCollectionDialog.vue";
 import TagAssignmentDialog from "../tags/TagAssignmentDialog.vue";
 import { useTagStore } from "../tags/tagStore";
 import { getDuplicateIndicators, type DuplicateMatchKind } from "../fingerprint/fingerprintApi";
-import { shortcutDispatcher } from "../../shared/shortcuts/shortcutDispatcher";
+import { useQuickPreviewShortcuts } from "../../shared/shortcuts/useQuickPreviewShortcuts";
 import { clampThumbnailSize } from "./virtualGrid";
 
 const { locale, t } = useI18n();
@@ -31,7 +31,7 @@ const libraryStore = useLibraryStore();
 const recentImageStore = useRecentImageStore();
 const thumbnailStore = useThumbnailStore();
 const selectionStore = useGallerySelectionStore();
-const quickPreviewStore = useQuickPreviewStore();
+const referenceWindowStore = useReferenceWindowStore();
 const viewerStore = useViewerStore();
 const favoriteStore = useFavoriteStore();
 const tagStore = useTagStore();
@@ -61,9 +61,32 @@ const isScanning = computed(() => scannerState.value?.status === "scanning");
 const galleryGrid = ref<InstanceType<typeof GalleryGrid> | null>(null);
 const collectionDialogImageIds = ref<string[]>([]);
 const tagDialogImageIds = ref<string[]>([]);
-const previewAsset = computed(() =>
-  galleryAssets.value.find((asset) => asset.id === quickPreviewStore.currentImageId) ?? null,
-);
+const { quickPreviewStore, previewAsset, navigatePreview, restoreSelection } = useQuickPreviewShortcuts({
+  assets: () => galleryAssets.value,
+  galleryGrid,
+  openFullViewer,
+  activeImageId: toRef(selectionStore, "activeId"),
+  selectedImageIds: toRef(selectionStore, "selectedIds"),
+  shortcuts: {
+    "gallery.reference": () => {
+      if (quickPreviewStore.isOpen || !activeAsset.value) return false;
+      void referenceWindowStore.open(activeAsset.value);
+    },
+    "gallery.favorite": () => {
+      const asset = previewAsset.value ?? activeAsset.value;
+      if (!asset) return false;
+      toggleFavorite(asset);
+    },
+    "gallery.selectAll": () => {
+      if (quickPreviewStore.isOpen || !galleryGrid.value) return false;
+      selectionStore.selectedIds = galleryAssets.value.map((asset) => asset.id);
+      selectionStore.activeId = selectionStore.selectedIds[0] ?? null;
+    },
+  },
+});
+const activeAsset = computed(() => galleryGrid.value
+  ? galleryAssets.value.find((asset) => asset.id === selectionStore.activeId)
+  : null);
 const selectedAssets = computed(() => {
   const selectedIds = new Set(selectionStore.selectedIds);
   return galleryAssets.value.filter((asset) => selectedIds.has(asset.id));
@@ -72,12 +95,21 @@ const duplicateIndicators = ref<Record<string, DuplicateMatchKind | null>>({});
 const knownDuplicateIndicatorIds = new Set<string>();
 const pendingDuplicateIndicatorIds = new Set<string>();
 let duplicateIndicatorRequest = 0;
+let lastWindow: ImageAsset[] = [];
+const analysis = useAnalysisStore();
+watch(() => analysis.revisions.fingerprint, () => {
+  duplicateIndicatorRequest++;
+  knownDuplicateIndicatorIds.clear();
+  pendingDuplicateIndicatorIds.clear();
+  void loadDuplicateIndicators(lastWindow);
+});
 
 watch(
   libraryId,
   async (id) => {
     duplicateIndicatorRequest += 1;
     duplicateIndicators.value = {};
+    lastWindow = [];
     knownDuplicateIndicatorIds.clear();
     pendingDuplicateIndicatorIds.clear();
     const viewerContext = viewerStore.consumeReturnContext("library", id);
@@ -95,69 +127,17 @@ watch(
     await Promise.all([libraryStore.ensureLibraryAssets(id), favoriteStore.load()]);
     isPreparing.value = false;
 
-    if (viewerContext) {
-      selectionStore.restore(viewerContext.selectedImageIds, viewerContext.activeImageId);
-      selectionStore.retain(assetIds(assets.value));
-      await nextTick();
-      galleryGrid.value?.restoreScrollTop(viewerContext.scrollTop);
-    }
+    if (viewerContext) await restoreSelection(viewerContext);
   },
   { immediate: true },
 );
-
-watch(assets, (items) => selectionStore.retain(assetIds(items)), { immediate: true });
 
 watch(fileTypeOptions, (options) => {
   if (!options.some((option) => option.value === fileType.value)) fileType.value = "all";
 });
 
-let unregisterShortcuts: (() => void) | null = null;
-
-onMounted(() => {
-  unregisterShortcuts = shortcutDispatcher.register("gallery", {
-    "gallery.preview": () => {
-      if (quickPreviewStore.isOpen) quickPreviewStore.close();
-      else openSelectedPreview();
-    },
-    "gallery.viewer": () => {
-      if (quickPreviewStore.isOpen) {
-        if (previewAsset.value) openFullViewer(previewAsset.value);
-        return;
-      }
-      const activeAsset = galleryAssets.value.find((asset) => asset.id === selectionStore.activeId);
-      if (activeAsset) openFullViewer(activeAsset);
-      else return false;
-    },
-    "gallery.reference": () => {
-      if (quickPreviewStore.isOpen) return false;
-      const activeAsset = galleryAssets.value.find((asset) => asset.id === selectionStore.activeId);
-      if (activeAsset) openReference(activeAsset);
-      else return false;
-    },
-    "gallery.previewPrevious": () => {
-      if (!quickPreviewStore.isOpen) return false;
-      void navigatePreview(-1);
-    },
-    "gallery.previewNext": () => {
-      if (!quickPreviewStore.isOpen) return false;
-      void navigatePreview(1);
-    },
-    "gallery.closePreview": () => {
-      if (!quickPreviewStore.isOpen) return false;
-      quickPreviewStore.close();
-    },
-    "gallery.selectAll": () => {
-      if (quickPreviewStore.isOpen) return false;
-      selectionStore.selectedIds = galleryAssets.value.map((asset) => asset.id);
-      selectionStore.activeId = selectionStore.selectedIds[0] ?? null;
-    },
-  });
-});
-
 onBeforeUnmount(() => {
-  unregisterShortcuts?.();
   selectionStore.clear();
-  quickPreviewStore.close();
   void thumbnailStore.releaseThumbnailWindow(libraryId.value);
 });
 
@@ -168,7 +148,8 @@ function retry() {
 function requestThumbnailWindow(window: { viewport: ImageAsset[]; prefetch: ImageAsset[] }) {
   void thumbnailStore.syncThumbnailWindow(libraryId.value, window.viewport, window.prefetch);
   void tagStore.loadImageTagsForImages([...window.viewport, ...window.prefetch].map((asset) => asset.id));
-  void loadDuplicateIndicators([...window.viewport, ...window.prefetch]);
+  lastWindow = [...window.viewport, ...window.prefetch];
+  void loadDuplicateIndicators(lastWindow);
 }
 
 async function loadDuplicateIndicators(windowAssets: ImageAsset[]) {
@@ -208,15 +189,6 @@ function selectAsset(asset: (typeof assets.value)[number], event: MouseEvent) {
   }, event.shiftKey ? galleryAssets.value.map((item) => item.id) : undefined);
 }
 
-function openSelectedPreview() {
-  const activeAsset = galleryAssets.value.find((asset) => asset.id === selectionStore.activeId);
-  if (activeAsset) void quickPreviewStore.open(activeAsset);
-}
-
-function openReference(asset: ImageAsset) {
-  void openReferenceWindow(asset).catch(() => undefined);
-}
-
 function toggleFavorite(asset: ImageAsset) {
   void favoriteStore.toggle(asset.id);
 }
@@ -251,23 +223,6 @@ function openFullViewer(asset: ImageAsset) {
   });
   quickPreviewStore.close();
   void router.push({ name: "viewer", params: { libraryId: libraryId.value } });
-}
-
-async function navigatePreview(direction: -1 | 1) {
-  const currentIndex = galleryAssets.value.findIndex(
-    (asset) => asset.id === quickPreviewStore.currentImageId,
-  );
-  const nextAsset = galleryAssets.value[currentIndex + direction];
-  if (!nextAsset) return;
-
-  selectionStore.select(nextAsset.id, { toggle: false, range: false });
-  await quickPreviewStore.open(nextAsset);
-  await nextTick();
-  galleryGrid.value?.scrollToAsset(nextAsset.id);
-}
-
-function* assetIds(items: ImageAsset[]) {
-  for (const asset of items) yield asset.id;
 }
 </script>
 

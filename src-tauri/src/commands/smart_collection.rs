@@ -57,6 +57,25 @@ pub async fn rename_smart_collection(
 }
 
 #[tauri::command]
+pub async fn update_smart_collection(
+    database: State<'_, MetadataDatabase>,
+    collection_id: String,
+    name: String,
+    rule: SmartCollectionRule,
+) -> Result<SmartCollection, SmartCollectionCommandError> {
+    let database = database.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        database.update_smart_collection(&collection_id, &name, Some(rule))
+    })
+    .await
+    .map_err(|error| {
+        SmartCollectionCommandError::operation(format!(
+            "Smart collection task could not complete: {error}"
+        ))
+    })?
+}
+
+#[tauri::command]
 pub async fn list_smart_collections(
     database: State<'_, MetadataDatabase>,
 ) -> Result<Vec<SmartCollection>, SmartCollectionCommandError> {

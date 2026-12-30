@@ -3,13 +3,17 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import type { Component } from "vue";
 import GalleryItem from "./GalleryItem.vue";
 import type { ImageAsset, ThumbnailRecord } from "../../library/types";
-import { adjustThumbnailSize, createVirtualGridLayout, createVirtualGridRange, shouldResizeThumbnails } from "../virtualGrid";
+import {
+  adjustThumbnailSize, createVirtualGridLayout, createVirtualGridRange,
+  GRID_GAP, GRID_PADDING, shouldResizeThumbnails,
+} from "../virtualGrid";
 
 const props = withDefaults(defineProps<{
   assets: ImageAsset[];
   thumbnailSize?: number;
   enableThumbnailResize?: boolean;
   recordsByImageId: Record<string, ThumbnailRecord>;
+
   generatingLabel: string;
   unavailableLabel: string;
   selectedIds?: string[];
@@ -90,15 +94,12 @@ function scrollToAsset(imageId: string) {
   const assetIndex = props.assets.findIndex((asset) => asset.id === imageId);
   if (assetIndex < 0 || !viewport.value) return;
 
-  const itemTop = Math.floor(assetIndex / layout.value.columns) * layout.value.rowHeight;
-  const itemBottom = itemTop + layout.value.rowHeight;
+  const itemTop = GRID_PADDING + Math.floor(assetIndex / layout.value.columns) * layout.value.rowHeight;
+  const itemBottom = itemTop + layout.value.rowHeight - GRID_GAP;
   const viewportBottom = scrollTop.value + viewportHeight.value;
   if (itemTop >= scrollTop.value && itemBottom <= viewportBottom) return;
 
-  viewport.value.scrollTo({
-    top: itemTop < scrollTop.value ? itemTop : Math.max(0, itemBottom - viewportHeight.value),
-    behavior: "auto",
-  });
+  restoreScrollTop(itemTop < scrollTop.value ? Math.floor(itemTop) : Math.ceil(itemBottom - viewportHeight.value));
 }
 
 function getScrollTop() {
@@ -167,38 +168,23 @@ defineExpose({ getScrollTop, restoreScrollTop, scrollToAsset });
 <template>
   <div ref="viewport" class="gallery-grid" role="list" @scroll.passive="updateScroll" @wheel="handleWheel">
     <div class="gallery-grid__spacer" :style="{ height: `${layout.totalHeight}px` }">
-      <div
-        class="gallery-grid__items"
-        :style="{
-          '--gallery-column-count': layout.columns,
-          transform: `translateY(${range.offset}px)`,
-        }"
-      >
-        <GalleryItem
-          v-for="asset in visibleAssets"
-          :key="asset.id"
-          :asset="asset"
-          :record="recordsByImageId[asset.id] ?? null"
-          :generating-label="generatingLabel"
-          :unavailable-label="unavailableLabel"
-          :selected="selectedIds.has(asset.id)"
-          :active="activeId === asset.id"
-          :favorite="favoriteIds.has(asset.id)"
-          :favorite-pending="pendingFavoriteIds.has(asset.id)"
-          :favorite-label="favoriteLabel"
-          :unfavorite-label="unfavoriteLabel"
-          :duplicate-kind="duplicateKinds[asset.id] ?? null"
-          :exact-match-label="exactMatchLabel"
-          :similar-label="similarLabel"
-          :secondary-action-label="secondaryActionLabel"
-          :secondary-action-icon="secondaryActionIcon"
-          :secondary-action-danger="secondaryActionDanger"
-          :tags="tagsByImageId[asset.id] ?? []"
-          @select="(selectedAsset, event) => emit('select', selectedAsset, event)"
+      <div class="gallery-grid__items" :style="{
+        '--gallery-column-count': layout.columns,
+        '--gallery-row-height': `${layout.rowHeight}px`,
+        transform: `translateY(${range.offset}px)`,
+      }">
+        <GalleryItem v-for="asset in visibleAssets" :key="asset.id" :asset="asset"
+          :record="recordsByImageId[asset.id] ?? null" :generating-label="generatingLabel"
+          :unavailable-label="unavailableLabel" :selected="selectedIds.has(asset.id)" :active="activeId === asset.id"
+          :favorite="favoriteIds.has(asset.id)" :favorite-pending="pendingFavoriteIds.has(asset.id)"
+          :favorite-label="favoriteLabel" :unfavorite-label="unfavoriteLabel"
+          :duplicate-kind="duplicateKinds[asset.id] ?? null" :exact-match-label="exactMatchLabel"
+          :similar-label="similarLabel" :secondary-action-label="secondaryActionLabel"
+          :secondary-action-icon="secondaryActionIcon" :secondary-action-danger="secondaryActionDanger"
+          :tags="tagsByImageId[asset.id] ?? []" @select="(selectedAsset, event) => emit('select', selectedAsset, event)"
           @open="(selectedAsset) => emit('open', selectedAsset)"
           @toggle-favorite="(selectedAsset) => emit('toggle-favorite', selectedAsset)"
-          @secondary-action="(selectedAsset) => emit('secondary-action', selectedAsset)"
-        />
+          @secondary-action="(selectedAsset) => emit('secondary-action', selectedAsset)" />
       </div>
     </div>
   </div>
@@ -219,9 +205,10 @@ defineExpose({ getScrollTop, restoreScrollTop, scrollToAsset });
 
 .gallery-grid__items {
   position: absolute;
-  inset: 0;
+  inset: 0 0 auto;
   display: grid;
   grid-template-columns: repeat(var(--gallery-column-count), minmax(0, 1fr));
+  grid-auto-rows: calc(var(--gallery-row-height) - var(--iv-space-3));
   gap: var(--iv-space-3);
   min-width: 0;
   will-change: transform;

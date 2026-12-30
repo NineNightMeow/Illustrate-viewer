@@ -6,6 +6,8 @@ import { ChevronRight, FolderOpen, FolderPlus, Image, RefreshCw, Trash2 } from "
 import AppButton from "../../shared/components/ui/AppButton.vue";
 import AppDialog from "../../shared/components/ui/AppDialog.vue";
 import { formatPathForDisplay } from "../../shared/utils/formatPathForDisplay";
+import LibraryAnalysis from "../metadata/LibraryAnalysis.vue";
+import { useAnalysisStore } from "../metadata/analysisStore";
 import ThumbnailPreview from "./components/ThumbnailPreview.vue";
 import { useLibraryStore } from "./libraryStore";
 import { useThumbnailStore } from "./thumbnailStore";
@@ -14,6 +16,7 @@ import type { ImageAsset, Library } from "./types";
 const { locale, t } = useI18n();
 const router = useRouter();
 const libraryStore = useLibraryStore();
+const analysis = useAnalysisStore();
 const thumbnailStore = useThumbnailStore();
 const removalCandidate = ref<Library | null>(null);
 
@@ -30,6 +33,7 @@ const coverAssets = computed(() =>
 );
 
 onMounted(() => {
+  void analysis.refresh();
   void libraryStore.loadLibraries();
 });
 
@@ -142,6 +146,10 @@ async function removeLibrary(library: Library) {
             <ChevronRight class="library-card__indicator" :size="18" :stroke-width="1.8" aria-hidden="true" />
           </button>
 
+          <p v-if="libraryStore.scannerStates[library.id]?.skippedEntries" class="library-card__scan-note" role="status">
+            {{ $t("library.partialScan", { count: libraryStore.scannerStates[library.id].skippedEntries }) }}
+          </p>
+          <LibraryAnalysis :library-id="library.id" />
           <div class="library-card__actions">
             <AppButton
               variant="secondary"
@@ -341,6 +349,13 @@ async function removeLibrary(library: Library) {
   display: inline-flex;
   align-items: center;
   gap: var(--iv-space-1);
+}
+
+.library-card__scan-note {
+  margin: 0 var(--iv-space-3) var(--iv-space-3);
+  color: var(--iv-text-secondary);
+  font-size: var(--iv-font-size-13);
+  line-height: var(--iv-line-height-18);
 }
 
 .library-card__indicator {

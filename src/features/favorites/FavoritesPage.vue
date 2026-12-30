@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { Heart, RefreshCw } from "lucide-vue-next";
 import AppButton from "../../shared/components/ui/AppButton.vue";
 import GalleryGrid from "../gallery/components/GalleryGrid.vue";
 import QuickPreviewOverlay from "../gallery/components/QuickPreviewOverlay.vue";
-import { useQuickPreviewStore } from "../gallery/quickPreviewStore";
+import { useQuickPreviewShortcuts } from "../../shared/shortcuts/useQuickPreviewShortcuts";
 import { useThumbnailStore } from "../library/thumbnailStore";
 import type { ImageAsset } from "../library/types";
 import { imageLibraryIdsFor, useViewerStore } from "../viewer/viewerStore";
@@ -14,16 +14,13 @@ import { useFavoriteStore } from "./favoriteStore";
 const router = useRouter();
 const favoriteStore = useFavoriteStore();
 const thumbnailStore = useThumbnailStore();
-const quickPreviewStore = useQuickPreviewStore();
 const viewerStore = useViewerStore();
 const favoriteAssets = ref<ImageAsset[]>([]);
 const galleryGrid = ref<InstanceType<typeof GalleryGrid> | null>(null);
-const selectedImageIds = ref<string[]>([]);
-const activeImageId = ref<string | null>(null);
 const thumbnailWindowScope = "favorites";
-const previewAsset = computed(() =>
-  favoriteAssets.value.find((asset) => asset.id === quickPreviewStore.currentImageId) ?? null,
-);
+const {
+  quickPreviewStore, previewAsset, selectedImageIds, activeImageId, openPreview, navigatePreview, restoreSelection,
+} = useQuickPreviewShortcuts({ assets: () => favoriteAssets.value, galleryGrid, openFullViewer });
 
 onMounted(async () => {
   const viewerContext = viewerStore.consumeReturnContext("favorites");
@@ -31,13 +28,7 @@ onMounted(async () => {
   await refresh();
   if (!viewerContext) return;
 
-  const availableIds = new Set(favoriteAssets.value.map((asset) => asset.id));
-  selectedImageIds.value = viewerContext.selectedImageIds.filter((id) => availableIds.has(id));
-  activeImageId.value = availableIds.has(viewerContext.activeImageId)
-    ? viewerContext.activeImageId
-    : selectedImageIds.value[0] ?? null;
-  await nextTick();
-  galleryGrid.value?.restoreScrollTop(viewerContext.scrollTop);
+  await restoreSelection(viewerContext);
 });
 
 async function refresh() {
@@ -53,18 +44,11 @@ onBeforeUnmount(() => {
   void thumbnailStore.releaseThumbnailWindow(thumbnailWindowScope);
 });
 
-function openPreview(asset: ImageAsset) {
-  selectedImageIds.value = [asset.id];
-  activeImageId.value = asset.id;
-  void quickPreviewStore.open(asset);
-}
-
 async function toggleFavorite(asset: ImageAsset) {
   const remainsFavorite = await favoriteStore.toggle(asset.id);
   if (remainsFavorite) return;
 
   favoriteAssets.value = favoriteAssets.value.filter((item) => item.id !== asset.id);
-  if (quickPreviewStore.currentImageId === asset.id) quickPreviewStore.close();
 }
 
 async function openFullViewer(asset: ImageAsset) {
@@ -88,14 +72,6 @@ async function openFullViewer(asset: ImageAsset) {
   });
   quickPreviewStore.close();
   await router.push({ name: "viewer", params: { libraryId: asset.libraryId } });
-}
-
-function navigatePreview(direction: -1 | 1) {
-  const currentIndex = favoriteAssets.value.findIndex(
-    (asset) => asset.id === quickPreviewStore.currentImageId,
-  );
-  const nextAsset = favoriteAssets.value[currentIndex + direction];
-  if (nextAsset) openPreview(nextAsset);
 }
 </script>
 
@@ -169,7 +145,7 @@ function navigatePreview(direction: -1 | 1) {
 .favorites-page {
   display: flex;
   flex-direction: column;
-  min-height: 100%;
+  height: 100%;
   padding: var(--iv-content-padding);
 }
 

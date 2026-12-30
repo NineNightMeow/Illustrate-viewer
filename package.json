@@ -1,7 +1,7 @@
 {
   "name": "illustrate-viewer",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Illustrate Viewer desktop image library",
   "license": "MIT",
   "repository": "https://github.com/NineNightMeow/Illustrate-viewer",
@@ -11,6 +11,7 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "vue-tsc --noEmit",
+    "test": "node --experimental-strip-types --test --test-concurrency=1 tests/*.test.mjs",
     "build": "vue-tsc --noEmit && vite build",
     "test:shortcuts": "node --experimental-strip-types --test tests/shortcut-foundation.test.mjs tests/shortcut-workflow.test.mjs",
     "test:thumbnail-scheduling": "node --test tests/thumbnail-scheduling.test.mjs",

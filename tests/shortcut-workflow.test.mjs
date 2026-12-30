@@ -88,6 +88,34 @@ test("scope-specific bindings stay isolated and registry remains conflict-free",
   assert.doesNotThrow(() => registry.assertNoShortcutConflicts([...registry.shortcutDefinitions]));
 });
 
+test("Space and S ignore repeats, composition, system modifiers, and dialog input", (t) => {
+  const dispatcher = new dispatcherModule.ShortcutDispatcher();
+  const calls = [];
+  for (const scope of ["gallery", "viewer"]) {
+    const unregister = dispatcher.register(scope, {
+      [scope + ".favorite"]: () => { calls.push(scope); },
+      "gallery.preview": () => { calls.push("preview"); },
+    });
+    assert.equal(dispatcher.dispatch(event("s")), true);
+    assert.equal(dispatcher.dispatch(event("s", { repeat: true })), false);
+    assert.equal(dispatcher.dispatch({ ...event("s"), isComposing: true }), false);
+    assert.equal(dispatcher.dispatch({ ...event("s"), metaKey: true }), false);
+    if (scope === "gallery") {
+      const repeat = event(" ", { code: "Space", repeat: true });
+      dispatcher.dispatch(repeat);
+      assert.equal(repeat.defaultPrevented, true);
+    }
+    unregister();
+  }
+  assert.deepEqual(calls, ["gallery", "viewer"]);
+  globalThis.document = { querySelector: () => ({}) };
+  t.after(() => { delete globalThis.document; });
+  dispatcher.register("global", { "global.searchFocus": () => assert.fail("stole dialog focus") });
+  dispatcher.register("viewer", { "viewer.escape": () => assert.fail("closed the Viewer") });
+  assert.equal(dispatcher.dispatch(event("f", { ctrlKey: true })), false);
+  assert.equal(dispatcher.dispatch(event("Escape")), false);
+});
+
 test("Settings shortcut page reads the registry instead of duplicating bindings", async () => {
   const source = await readFile(new URL("../src/features/settings/SettingsPage.vue", import.meta.url), "utf8");
   assert.match(source, /formatShortcutKeys, shortcutDefinitions/);

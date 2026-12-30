@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test, { after } from "node:test";
+import { createPinia } from "pinia";
 import { createServer } from "vite";
 
 const vite = await createServer({
   appType: "custom",
-  server: { middlewareMode: true },
+  server: { middlewareMode: true, hmr: false },
+  optimizeDeps: { noDiscovery: true },
 });
-const { createVirtualGridLayout, createVirtualGridRange } = await vite.ssrLoadModule(
+const { createVirtualGridLayout, createVirtualGridRange, GRID_PADDING } = await vite.ssrLoadModule(
   "/src/features/gallery/virtualGrid.ts",
 );
 
@@ -29,13 +31,21 @@ test("a 10k search result schedules only the viewport and overscan window", () =
 test("1k and 10k virtual grids keep DOM work bounded by the viewport window", () => {
   for (const resultCount of [1_000, 10_000]) {
     const layout = createVirtualGridLayout(1280, resultCount);
-    const range = createVirtualGridRange(layout, layout.rowHeight * 37, 720);
+    const range = createVirtualGridRange(layout, GRID_PADDING + layout.rowHeight * 37, 720);
 
     assert.equal(layout.itemCount, resultCount);
     assert.ok(range.endIndex - range.startIndex <= layout.columns * 8);
     assert.ok(range.endIndex < resultCount);
     assert.ok(range.startIndex >= 0);
   }
+});
+
+test("viewport prioritizes the remaining strip of a row before the padded boundary", () => {
+  const layout = createVirtualGridLayout(1280, 10_000);
+  const range = createVirtualGridRange(layout, layout.rowHeight, 720, 0);
+  assert.equal(range.startIndex, 0);
+  const next = createVirtualGridRange(layout, GRID_PADDING + layout.rowHeight, 720, 0);
+  assert.equal(next.startIndex, layout.columns);
 });
 
 test("a viewport change keeps thumbnail requests inside the new visible window and overscan", () => {
@@ -85,15 +95,43 @@ test("large result pages use stable thumbnail scopes and release them on replace
   }
 });
 
-test("thumbnail window synchronization coalesces rapid viewport replacement", async () => {
-  const source = await readFile(new URL("../src/features/library/thumbnailStore.ts", import.meta.url), "utf8");
+test("thumbnail windows coalesce, deduplicate and discard pending work on release", async (t) => {
+  const calls = [];
+  const idle = { queued: 0, processing: 0 };
+  const originalWindow = globalThis.window;
+  t.after(() => {
+    if (originalWindow === undefined) delete globalThis.window;
+    else globalThis.window = originalWindow;
+  });
+  globalThis.window = {
+    __TAURI_INTERNALS__: {
+      async invoke(command, args) {
+        calls.push([command, args]);
+        if (command === "release_gallery_thumbnail_window") return idle;
+        return { cacheHits: [], acceptedImageIds: [], queueStatus: idle };
+      },
+    },
+  };
+  const { useThumbnailStore } = await vite.ssrLoadModule("/src/features/library/thumbnailStore.ts");
+  const store = useThumbnailStore(createPinia());
+  store.startTaskUpdates = async () => {};
+  const submit = (ids, prefetch = []) =>
+    store.syncThumbnailWindow("gallery", ids.map((id) => ({ id })), prefetch.map((id) => ({ id })));
 
-  assert.match(source, /pendingThumbnailWindow: ThumbnailWindow \| null/);
-  assert.match(source, /while \(pendingThumbnailWindow\)/);
-  assert.match(source, /pendingThumbnailWindow = window/);
-  assert.match(source, /releaseThumbnailWindow[\s\S]*pendingThumbnailWindow = null/);
-  assert.match(source, /const viewportIds = new Set/);
-  assert.match(source, /!viewportIds\.has\(asset\.id\)/);
+  await Promise.all([submit(["a"]), submit(["b"]), submit(["c", "c"], ["c", "d", "d"])]);
+  assert.deepEqual(calls.map(([, { window }]) => [
+    window.viewport.map((item) => item.imageId),
+    window.prefetch.map((item) => item.imageId),
+  ]), [[["a"], []], [["c"], ["d"]]]);
+
+  calls.length = 0;
+  await Promise.all([submit(["e"]), submit(["f"]), store.releaseThumbnailWindow("gallery")]);
+  assert.deepEqual(calls.map(([command]) => command), [
+    "sync_gallery_thumbnail_window", "release_gallery_thumbnail_window",
+  ]);
+  assert.equal(calls[0][1].window.viewport[0].imageId, "e");
+  assert.equal(calls[1][1].scopeId, "gallery");
+  assert.equal(store.queueError, null);
 });
 
 test("duplicate indicators and candidate dialogs stay bounded to visible batches/pages", async () => {

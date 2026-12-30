@@ -33,6 +33,14 @@ function hydrateSettings(saved) {
   return { store, storage };
 }
 
+test("Traditional Chinese settings survive a restart and invalid locales fall back", () => {
+  const { store, storage } = hydrateSettings({ language: "zh-TW" });
+  assert.equal(store.language, "zh-TW");
+  store.persist();
+  assert.equal(hydrateSettings(JSON.parse(storage.saved())).store.language, "zh-TW");
+  assert.equal(hydrateSettings({ language: "invalid" }).store.language, "en-US");
+});
+
 test("legacy appearance settings migrate with safe M8 defaults", () => {
   const { store, storage } = hydrateSettings({
     theme: "dark",

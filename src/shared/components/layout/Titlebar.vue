@@ -101,11 +101,13 @@ async function saveWindowGeometry() {
   if (!appWindow || isRestoringGeometry) return;
 
   try {
-    const [position, size, maximized] = await Promise.all([
+    const [position, size, maximized, fullscreen] = await Promise.all([
       appWindow.outerPosition(),
       appWindow.innerSize(),
       appWindow.isMaximized(),
+      appWindow.isFullscreen(),
     ]);
+    if (fullscreen) return;
     const previous = appStore.mainWindowGeometry;
 
     if (maximized) {

@@ -5,7 +5,7 @@ import {
   deleteSmartCollection,
   listSmartCollectionImages,
   listSmartCollections,
-  renameSmartCollection,
+  updateSmartCollection,
   type SmartCollection,
   type SmartCollectionRule,
 } from "./smartCollectionApi";
@@ -79,32 +79,7 @@ export const useSmartCollectionStore = defineStore("smartCollection", {
         this.isLoading = false;
       }
     },
-    async create(name: string, rule: SmartCollectionRule) {
-      const nameKey = normalizedName(name);
-      if (!nameKey) {
-        this.error = "invalid_smart_collection_name";
-        return null;
-      }
-      if (this.collections.some((collection) => normalizedName(collection.name) === nameKey)) {
-        this.error = "duplicate_smart_collection_name";
-        return null;
-      }
-      if (!isTauriEnvironment) return null;
-
-      this.workingId = "create";
-      this.error = null;
-      try {
-        const collection = await createSmartCollection(name, rule);
-        await this.load();
-        return collection;
-      } catch (error) {
-        this.error = errorCode(error);
-        return null;
-      } finally {
-        this.workingId = null;
-      }
-    },
-    async rename(collectionId: string, name: string) {
+    async save(collectionId: string | null, name: string, rule: SmartCollectionRule) {
       const nameKey = normalizedName(name);
       if (!nameKey) {
         this.error = "invalid_smart_collection_name";
@@ -116,10 +91,12 @@ export const useSmartCollectionStore = defineStore("smartCollection", {
       }
       if (!isTauriEnvironment) return null;
 
-      this.workingId = collectionId;
+      this.workingId = collectionId ?? "create";
       this.error = null;
       try {
-        const collection = await renameSmartCollection(collectionId, name);
+        const collection = collectionId
+          ? await updateSmartCollection(collectionId, name, rule)
+          : await createSmartCollection(name, rule);
         await this.load();
         return collection;
       } catch (error) {

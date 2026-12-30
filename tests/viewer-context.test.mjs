@@ -5,7 +5,8 @@ import { createServer } from "vite";
 
 const vite = await createServer({
   appType: "custom",
-  server: { middlewareMode: true },
+  server: { middlewareMode: true, hmr: false },
+  optimizeDeps: { noDiscovery: true },
 });
 const { imageLibraryIdsFor, useViewerStore } = await vite.ssrLoadModule("/src/features/viewer/viewerStore.ts");
 const { useSearchStore } = await vite.ssrLoadModule("/src/features/search/searchStore.ts");
@@ -152,7 +153,9 @@ test("stale search responses cannot overwrite a newer search or clear state", as
     },
   };
 
-  const isolatedVite = await createServer({ appType: "custom", server: { middlewareMode: true, hmr: false } });
+  const isolatedVite = await createServer({
+    appType: "custom", server: { middlewareMode: true, hmr: false }, optimizeDeps: { noDiscovery: true },
+  });
   try {
     const { useSearchStore: useIsolatedSearchStore } = await isolatedVite.ssrLoadModule(
       "/src/features/search/searchStore.ts",

@@ -78,7 +78,14 @@ pub fn run() {
 
             if let Err(error) = startup_result {
                 eprintln!("Illustrate Viewer startup failed: {error}");
-                let message = "Illustrate Viewer could not open its local image metadata.\n\nYour existing data has not been deleted. Check file permissions, file locks, or another running instance, then try again.";
+                let message = concat!(
+                    "Illustrate Viewer could not open its local image metadata.\n\n",
+                    "Close other instances and check file permissions before retrying.\n\n",
+                    "For recovery, check %APPDATA%\\com.illustrateviewer.desktop\\metadata-backups. ",
+                    "If a backup exists, close the app, move metadata.sqlite3 and its -wal, -shm and ",
+                    "-journal files to a separate folder, then start the app with --restore-metadata. ",
+                    "This restores the most recent valid snapshot without overwriting an existing database."
+                );
                 let app_handle = app.handle().clone();
                 app.dialog()
                     .message(message)
@@ -90,6 +97,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_version,
+            commands::analysis::library_analysis_status,
+            commands::analysis::analyze_library_batch,
             commands::background::choose_custom_background,
             commands::background::prepare_custom_background,
             commands::background::clear_custom_background,
@@ -118,6 +127,9 @@ pub fn run() {
             commands::collection::delete_collection,
             commands::collection::rename_collection,
             commands::collection::list_collections,
+            commands::collection::list_collection_memberships,
+            commands::collection::add_images_to_collections,
+            commands::collection::create_collection_with_images,
             commands::collection::add_image_to_collection,
             commands::collection::remove_image_from_collection,
             commands::collection::list_collection_images,
@@ -125,6 +137,7 @@ pub fn run() {
             commands::collection::add_images_to_collections,
             commands::collection::create_collection_with_images,
             commands::smart_collection::create_smart_collection,
+            commands::smart_collection::update_smart_collection,
             commands::smart_collection::delete_smart_collection,
             commands::smart_collection::rename_smart_collection,
             commands::smart_collection::list_smart_collections,

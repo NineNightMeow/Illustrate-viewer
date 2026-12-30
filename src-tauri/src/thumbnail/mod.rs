@@ -239,20 +239,27 @@ pub(crate) fn prepare_image_asset(
     app: &AppHandle,
     request: &ThumbnailRequest,
 ) -> Result<String, ThumbnailCommandError> {
-    let library = find_library_record(app, &request.library_id)
-        .map_err(ThumbnailCommandError::from_library)?
-        .ok_or_else(ThumbnailCommandError::library_not_found)?;
-    let source_path = validate_source_path(
-        Path::new(&library.path),
-        &library.id,
-        &request.image_id,
-        Path::new(&request.source_path),
-    )?;
-
+    let source_path = resolve_image_source(app, request)?;
     app.asset_protocol_scope()
         .allow_file(&source_path)
         .map_err(|error| ThumbnailCommandError::thumbnail_failed(error.to_string()))?;
     Ok(source_path.to_string_lossy().into_owned())
+}
+
+// Background analysis needs file validation, but no WebView asset permission.
+pub(crate) fn resolve_image_source(
+    app: &AppHandle,
+    request: &ThumbnailRequest,
+) -> Result<PathBuf, ThumbnailCommandError> {
+    let library = find_library_record(app, &request.library_id)
+        .map_err(ThumbnailCommandError::from_library)?
+        .ok_or_else(ThumbnailCommandError::library_not_found)?;
+    validate_source_path(
+        Path::new(&library.path),
+        &library.id,
+        &request.image_id,
+        Path::new(&request.source_path),
+    )
 }
 
 pub fn clear_thumbnail_cache(app: &AppHandle) -> Result<(), ThumbnailCommandError> {
@@ -307,7 +314,7 @@ fn validate_source_path(
 }
 
 #[cfg(test)]
-fn generate_or_reuse_thumbnail(
+pub(crate) fn generate_or_reuse_thumbnail(
     source_path: &Path,
     cache_directory: &Path,
     image_id: &str,

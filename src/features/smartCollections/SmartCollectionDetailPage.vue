@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ArrowLeft, RefreshCw, Sparkles } from "lucide-vue-next";
 import AppButton from "../../shared/components/ui/AppButton.vue";
 import GalleryGrid from "../gallery/components/GalleryGrid.vue";
 import QuickPreviewOverlay from "../gallery/components/QuickPreviewOverlay.vue";
-import { useQuickPreviewStore } from "../gallery/quickPreviewStore";
+import { useQuickPreviewShortcuts } from "../../shared/shortcuts/useQuickPreviewShortcuts";
 import { useFavoriteStore } from "../favorites/favoriteStore";
 import { useThumbnailStore } from "../library/thumbnailStore";
 import type { ImageAsset } from "../library/types";
 import { imageLibraryIdsFor, useViewerStore } from "../viewer/viewerStore";
-import type { SmartCollectionRule } from "./smartCollectionApi";
+import { formatSmartRule, needsImageMetadata } from "./smartCollectionApi";
+import AnalysisCoverage from "../metadata/AnalysisCoverage.vue";
+import { useAnalysisStore } from "../metadata/analysisStore";
 import { useSmartCollectionStore } from "./smartCollectionStore";
 
 const route = useRoute();
@@ -18,12 +20,9 @@ const router = useRouter();
 const smartCollectionStore = useSmartCollectionStore();
 const thumbnailStore = useThumbnailStore();
 const favoriteStore = useFavoriteStore();
-const quickPreviewStore = useQuickPreviewStore();
 const viewerStore = useViewerStore();
 const images = ref<ImageAsset[]>([]);
 const galleryGrid = ref<InstanceType<typeof GalleryGrid> | null>(null);
-const selectedImageIds = ref<string[]>([]);
-const activeImageId = ref<string | null>(null);
 const isLoading = ref(true);
 const isMissing = ref(false);
 let activeThumbnailWindowScope: string | null = null;
@@ -33,13 +32,20 @@ const collectionId = computed(() =>
 const collection = computed(() =>
   smartCollectionStore.collections.find((item) => item.id === collectionId.value) ?? null,
 );
-const previewAsset = computed(() =>
-  images.value.find((asset) => asset.id === quickPreviewStore.currentImageId) ?? null,
-);
+const analysis = useAnalysisStore();
+const usesMetadata = computed(() => needsImageMetadata(collection.value?.rule));
+watch(() => analysis.revisions.metadata, () => {
+  if (usesMetadata.value && !isLoading.value) void refresh();
+});
+const {
+  quickPreviewStore, previewAsset, selectedImageIds, activeImageId, openPreview, navigatePreview, restoreSelection,
+} = useQuickPreviewShortcuts({ assets: () => images.value, galleryGrid, openFullViewer });
 
 watch(
   collectionId,
   async (id) => {
+    images.value = [];
+    quickPreviewStore.close();
     const thumbnailWindowScope = id ? `smart-collection:${id}` : null;
     if (activeThumbnailWindowScope && activeThumbnailWindowScope !== thumbnailWindowScope) {
       await thumbnailStore.releaseThumbnailWindow(activeThumbnailWindowScope);
@@ -51,8 +57,6 @@ watch(
     const viewerContext = viewerStore.consumeReturnContext("smart-collection", id);
     isLoading.value = true;
     isMissing.value = false;
-    images.value = [];
-    quickPreviewStore.close();
     await Promise.all([smartCollectionStore.load(), favoriteStore.load()]);
     if (!smartCollectionStore.collections.some((item) => item.id === id)) {
       isMissing.value = true;
@@ -61,29 +65,14 @@ watch(
     }
     images.value = await smartCollectionStore.loadImages(id);
     isLoading.value = false;
-    if (viewerContext) {
-      const availableIds = new Set(images.value.map((asset) => asset.id));
-      selectedImageIds.value = viewerContext.selectedImageIds.filter((imageId) => availableIds.has(imageId));
-      activeImageId.value = availableIds.has(viewerContext.activeImageId)
-        ? viewerContext.activeImageId
-        : selectedImageIds.value[0] ?? null;
-      await nextTick();
-      galleryGrid.value?.restoreScrollTop(viewerContext.scrollTop);
-    }
+    if (viewerContext) await restoreSelection(viewerContext);
   },
   { immediate: true },
 );
 
 onBeforeUnmount(() => {
-  quickPreviewStore.close();
   if (activeThumbnailWindowScope) void thumbnailStore.releaseThumbnailWindow(activeThumbnailWindowScope);
 });
-
-function ruleLabel(rule: SmartCollectionRule) {
-  if (rule.kind === "format") return "smartCollections.rules.pngImages";
-  if (rule.kind === "landscape") return "smartCollections.rules.landscape";
-  return "smartCollections.rules.largeImages";
-}
 
 async function refresh() {
   if (!collectionId.value) return;
@@ -93,12 +82,6 @@ async function refresh() {
 function requestThumbnailWindow(window: { viewport: ImageAsset[]; prefetch: ImageAsset[] }) {
   if (!activeThumbnailWindowScope) return;
   void thumbnailStore.syncThumbnailWindow(activeThumbnailWindowScope, window.viewport, window.prefetch);
-}
-
-function openPreview(asset: ImageAsset) {
-  selectedImageIds.value = [asset.id];
-  activeImageId.value = asset.id;
-  void quickPreviewStore.open(asset);
 }
 
 async function openFullViewer(asset: ImageAsset) {
@@ -127,12 +110,6 @@ async function openFullViewer(asset: ImageAsset) {
 function toggleFavorite(asset: ImageAsset) {
   void favoriteStore.toggle(asset.id);
 }
-
-function navigatePreview(direction: -1 | 1) {
-  const currentIndex = images.value.findIndex((asset) => asset.id === quickPreviewStore.currentImageId);
-  const nextAsset = images.value[currentIndex + direction];
-  if (nextAsset) openPreview(nextAsset);
-}
 </script>
 
 <template>
@@ -145,7 +122,8 @@ function navigatePreview(direction: -1 | 1) {
             <span>{{ $t("smartCollections.detailBack") }}</span>
           </RouterLink>
           <h1>{{ collection?.name ?? $t("smartCollections.title") }}</h1>
-          <p v-if="collection">{{ $t(ruleLabel(collection.rule)) }} · {{ $t("smartCollections.count", { count: images.length }) }}</p>
+          <AnalysisCoverage v-if="usesMetadata" kind="metadata" />
+          <p v-if="collection">{{ formatSmartRule(collection.rule, $t) }} · {{ $t("smartCollections.count", { count: images.length }) }}</p>
         </div>
         <AppButton variant="secondary" :disabled="isLoading" @click="refresh">
           <RefreshCw :size="16" :stroke-width="1.8" aria-hidden="true" />

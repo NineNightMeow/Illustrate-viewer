@@ -1,6 +1,6 @@
 <br />
 <p align="center">
-    <img src="https://github.com/NineNightMeow/Illustrate-viewer/raw/main/logos/logo.png" alt="hero" width="250" height="250">
+    <img src="../logos/logo,transparent.png" alt="hero" width="250" height="250">
   <h2 align="center" style="font-weight: 600">Illustrate Viewer</h2>
   <p align="center">
     <a href="https://github.com/NineNightMeow/Illustrate-viewer/releases/latest"><img src="https://img.shields.io/github/v/release/NineNightMeow/Illustrate-viewer?style=flat-square" /></a>
@@ -19,8 +19,8 @@
 
 <p align="center">
     <a href="https://github.com/NineNightMeow/Illustrate-viewer/blob/main/README.md" target="blank"><strong>🇨🇳 简体中文</strong></a>&nbsp;&nbsp;|&nbsp;&nbsp;
-    <a href="https://github.com/NineNightMeow/Illustrate-viewer/blob/main/README_jp.md" target="blank"><strong>🇯🇵 日本語</strong></a>&nbsp;&nbsp;|&nbsp;&nbsp;
-    <a href="https://github.com/NineNightMeow/Illustrate-viewer/blob/main/README_en.md" target="blank"><strong>🇺🇸 English</strong></a>&nbsp;&nbsp;&nbsp;&nbsp;
+    <a href="https://github.com/NineNightMeow/Illustrate-viewer/blob/main/docs/README_jp.md" target="blank"><strong>🇯🇵 日本語</strong></a>&nbsp;&nbsp;|&nbsp;&nbsp;
+    <a href="https://github.com/NineNightMeow/Illustrate-viewer/blob/main/docs/README_en.md" target="blank"><strong>🇺🇸 English</strong></a>&nbsp;&nbsp;&nbsp;&nbsp;
     <br />
   </p>
 </p>
@@ -58,6 +58,10 @@ So I began wondering whether there could be a lightweight app designed specifica
 - 💾 Local SQLite metadata storage
 - 🔒 Runs locally with no dependency on cloud services
 - 🚀 Lightweight build based on Vue 3 + TypeScript + Tauri 2
+
+## 0.1.1
+
+Incomplete scans preserve favorites, tags and collections. This update fixes blank galleries and off-center previews, adds editable smart collection rules and shows analysis progress on Library cards. [Release notes and recovery instructions (Chinese)](RELEASE_NOTES_v0.1.1.md)
 
 ## 📢 Todo List
 
@@ -98,7 +102,6 @@ So I began wondering whether there could be a lightweight app designed specifica
 - [ ] 📥 Optional workflow for downloading/saving external images locally
 - [ ] 🧩 Plugin/provider extension API
 - [ ] ☁️ Optional cross-device metadata synchronization
-- [ ] 🧪 More comprehensive real-world performance testing with 10k+ images
 - [ ] 🖥️ More comprehensive multi-monitor/mixed-DPI testing
 - [ ] 📦 Official release and future update mechanism
 - [ ] 🖥️ Cross-platform support (Windows/macOS/Linux)

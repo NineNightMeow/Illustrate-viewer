@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-library-analysis-status"
+description = "Enables the library_analysis_status command without any pre-configured scope."
+commands.allow = ["library_analysis_status"]
+
+[[permission]]
+identifier = "deny-library-analysis-status"
+description = "Denies the library_analysis_status command without any pre-configured scope."
+commands.deny = ["library_analysis_status"]

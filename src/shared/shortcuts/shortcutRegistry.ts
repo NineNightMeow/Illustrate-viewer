@@ -86,6 +86,7 @@ export const shortcutDefinitions = createShortcutRegistry([
     scope: "gallery",
     description: "Open or close Quick Preview",
     category: "Gallery",
+    allowRepeat: false,
   },
   {
     id: "gallery.viewer",
@@ -107,6 +108,14 @@ export const shortcutDefinitions = createShortcutRegistry([
     scope: "gallery",
     description: "Adjust thumbnail size",
     category: "Gallery",
+  },
+  {
+    id: "gallery.favorite",
+    keys: ["S"],
+    scope: "gallery",
+    description: "Toggle the selected image's favorite status",
+    category: "Gallery",
+    allowRepeat: false,
   },
   {
     id: "gallery.reference",
@@ -178,6 +187,14 @@ export const shortcutDefinitions = createShortcutRegistry([
     scope: "viewer",
     description: "Toggle fullscreen",
     category: "Viewer",
+  },
+  {
+    id: "viewer.favorite",
+    keys: ["S"],
+    scope: "viewer",
+    description: "Toggle the current image's favorite status",
+    category: "Viewer",
+    allowRepeat: false,
   },
   {
     id: "viewer.reference",

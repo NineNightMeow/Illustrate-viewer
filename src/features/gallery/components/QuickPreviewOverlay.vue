@@ -350,6 +350,8 @@ function resetFit() {
   position: absolute;
   inset: calc(var(--iv-space-5) + var(--iv-control-height) + var(--iv-space-3)) var(--iv-space-6) var(--iv-space-6);
   display: grid;
+  // Keep the centering box at viewport size even before the natural image is scaled.
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   min-width: 0;
   min-height: 0;

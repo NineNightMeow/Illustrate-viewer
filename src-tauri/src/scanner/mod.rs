@@ -137,7 +137,7 @@ pub fn scan_library_record(
         None
     };
     app.state::<MetadataDatabase>()
-        .sync_images_for_library(library_id, &assets)
+        .sync_scan(library_id, &assets, skipped_entries)
         .map_err(|error| ScannerCommandError::persistence_failed(error.message))?;
     let library = update_library_image_count(app, library_id, image_count)
         .map_err(ScannerCommandError::from_library)?
@@ -150,7 +150,7 @@ pub fn scan_library_record(
     })
 }
 
-fn scan_folder(
+pub(crate) fn scan_folder(
     root: &Path,
     library_id: &str,
 ) -> Result<(Vec<ImageAsset>, u32), ScannerCommandError> {

@@ -56,6 +56,7 @@ const emit = defineEmits<{
   >
     <button
       class="gallery-item__button"
+      :data-image-id="asset.id"
       type="button"
       :aria-label="asset.filename"
       :aria-pressed="selected"

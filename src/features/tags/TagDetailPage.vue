@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ArrowLeft, Minus, RefreshCw, Tags } from "lucide-vue-next";
 import AppButton from "../../shared/components/ui/AppButton.vue";
 import GalleryGrid from "../gallery/components/GalleryGrid.vue";
 import QuickPreviewOverlay from "../gallery/components/QuickPreviewOverlay.vue";
-import { useQuickPreviewStore } from "../gallery/quickPreviewStore";
+import { useQuickPreviewShortcuts } from "../../shared/shortcuts/useQuickPreviewShortcuts";
 import { useFavoriteStore } from "../favorites/favoriteStore";
 import { useThumbnailStore } from "../library/thumbnailStore";
 import type { ImageAsset } from "../library/types";
@@ -18,19 +18,22 @@ const router = useRouter();
 const tagStore = useTagStore();
 const favoriteStore = useFavoriteStore();
 const thumbnailStore = useThumbnailStore();
-const quickPreviewStore = useQuickPreviewStore();
 const viewerStore = useViewerStore();
 const assets = ref<ImageAsset[]>([]);
 const galleryGrid = ref<InstanceType<typeof GalleryGrid> | null>(null);
-const selectedImageIds = ref<string[]>([]);
-const activeImageId = ref<string | null>(null);
 const isLoading = ref(true);
 let activeThumbnailWindowScope: string | null = null;
 const tagId = computed(() => typeof route.params.tagId === "string" ? route.params.tagId : "");
 const tag = computed(() => tagStore.tags.find((item) => item.id === tagId.value) ?? null);
-const previewAsset = computed(() => assets.value.find((asset) => asset.id === quickPreviewStore.currentImageId) ?? null);
+const {
+  quickPreviewStore, previewAsset, selectedImageIds, activeImageId, openPreview, navigatePreview, restoreSelection,
+} = useQuickPreviewShortcuts({ assets: () => assets.value, galleryGrid, openFullViewer });
 
-watch(tagId, () => void refresh(), { immediate: true });
+watch(tagId, () => {
+  quickPreviewStore.close();
+  assets.value = [];
+  void refresh();
+}, { immediate: true });
 
 onMounted(() => {
   void favoriteStore.load();
@@ -56,20 +59,12 @@ async function refresh() {
 
   try {
     assets.value = await listTagImages(tagId.value);
-    if (viewerContext) {
-      const availableIds = new Set(assets.value.map((asset) => asset.id));
-      selectedImageIds.value = viewerContext.selectedImageIds.filter((imageId) => availableIds.has(imageId));
-      activeImageId.value = availableIds.has(viewerContext.activeImageId)
-        ? viewerContext.activeImageId
-        : selectedImageIds.value[0] ?? null;
-      await nextTick();
-      galleryGrid.value?.restoreScrollTop(viewerContext.scrollTop);
-    }
   } catch {
     assets.value = [];
   } finally {
     isLoading.value = false;
   }
+  if (viewerContext) await restoreSelection(viewerContext);
 }
 
 function requestThumbnailWindow(window: { viewport: ImageAsset[]; prefetch: ImageAsset[] }) {
@@ -81,12 +76,6 @@ function requestThumbnailWindow(window: { viewport: ImageAsset[]; prefetch: Imag
 onBeforeUnmount(() => {
   if (activeThumbnailWindowScope) void thumbnailStore.releaseThumbnailWindow(activeThumbnailWindowScope);
 });
-
-function openPreview(asset: ImageAsset) {
-  selectedImageIds.value = [asset.id];
-  activeImageId.value = asset.id;
-  void quickPreviewStore.open(asset);
-}
 
 async function openFullViewer(asset: ImageAsset) {
   const resultImageIds = assets.value.map((item) => item.id);
@@ -118,13 +107,6 @@ async function toggleFavorite(asset: ImageAsset) {
 async function removeFromTag(asset: ImageAsset) {
   if (!tagId.value || !await tagStore.removeFromImages(tagId.value, [asset.id])) return;
   assets.value = assets.value.filter((item) => item.id !== asset.id);
-  if (quickPreviewStore.currentImageId === asset.id) quickPreviewStore.close();
-}
-
-function navigatePreview(direction: -1 | 1) {
-  const currentIndex = assets.value.findIndex((asset) => asset.id === quickPreviewStore.currentImageId);
-  const nextAsset = assets.value[currentIndex + direction];
-  if (nextAsset) openPreview(nextAsset);
 }
 </script>
 
@@ -209,7 +191,7 @@ function navigatePreview(direction: -1 | 1) {
 .tag-detail-page {
   display: flex;
   flex-direction: column;
-  min-height: 100%;
+  height: 100%;
   padding: var(--iv-content-padding);
 }
 

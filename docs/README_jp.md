@@ -1,6 +1,6 @@
 <br />
 <p align="center">
-    <img src="https://github.com/NineNightMeow/Illustrate-viewer/raw/main/logos/logo.png" alt="hero" width="250" height="250">
+    <img src="../logos/logo,transparent.png" alt="hero" width="250" height="250">
   <h2 align="center" style="font-weight: 600">Illustrate Viewer</h2>
   <p align="center">
     <a href="https://github.com/NineNightMeow/Illustrate-viewer/releases/latest"><img src="https://img.shields.io/github/v/release/NineNightMeow/Illustrate-viewer?style=flat-square" /></a>
@@ -19,8 +19,8 @@
 
 <p align="center">
     <a href="https://github.com/NineNightMeow/Illustrate-viewer/blob/main/README.md" target="blank"><strong>🇨🇳 简体中文</strong></a>&nbsp;&nbsp;|&nbsp;&nbsp;
-    <a href="https://github.com/NineNightMeow/Illustrate-viewer/blob/main/README_jp.md" target="blank"><strong>🇯🇵 日本語</strong></a>&nbsp;&nbsp;|&nbsp;&nbsp;
-    <a href="https://github.com/NineNightMeow/Illustrate-viewer/blob/main/README_en.md" target="blank"><strong>🇺🇸 English</strong></a>&nbsp;&nbsp;&nbsp;&nbsp;
+    <a href="https://github.com/NineNightMeow/Illustrate-viewer/blob/main/docs/README_jp.md" target="blank"><strong>🇯🇵 日本語</strong></a>&nbsp;&nbsp;|&nbsp;&nbsp;
+    <a href="https://github.com/NineNightMeow/Illustrate-viewer/blob/main/docs/README_en.md" target="blank"><strong>🇺🇸 English</strong></a>&nbsp;&nbsp;&nbsp;&nbsp;
     <br />
   </p>
 </p>
@@ -58,6 +58,10 @@
 - 💾 ローカル SQLite メタデータストレージ
 - 🔒 クラウドサービスに依存せずローカルで動作
 - 🚀 Vue 3 + TypeScript + Tauri 2 による軽量設計
+
+## 0.1.1
+
+スキャンが途中で失敗しても、お気に入り、タグ、コレクションを保持します。ギャラリーの空白とプレビューのずれを修正し、スマートコレクションの条件編集と解析の進捗表示に対応しました。[更新内容と復元手順（中国語）](RELEASE_NOTES_v0.1.1.md)
 
 ## 📢 Todo リスト
 
@@ -98,7 +102,6 @@
 - [ ] 📥 外部画像を任意でダウンロードし、ローカルへ保存するワークフロー
 - [ ] 🧩 プラグイン / Provider 拡張インターフェース
 - [ ] ☁️ 任意で利用できるデバイス間メタデータ同期
-- [ ] 🧪 10,000 枚以上の画像を使った、より包括的な実環境パフォーマンス検証
 - [ ] 🖥️ マルチモニター / 混在 DPI 環境での、より包括的な検証
 - [ ] 📦 正式リリースと今後のアップデート機構
 - [ ] 🖥️ クロスプラットフォーム対応（Windows / macOS / Linux）

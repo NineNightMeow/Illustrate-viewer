@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
 import { Heart, RefreshCw, Search, SlidersHorizontal, Tags, X } from "lucide-vue-next";
@@ -7,35 +7,42 @@ import AppButton from "../../shared/components/ui/AppButton.vue";
 import AppSelect, { type AppSelectOption } from "../../shared/components/ui/AppSelect.vue";
 import GalleryGrid from "../gallery/components/GalleryGrid.vue";
 import QuickPreviewOverlay from "../gallery/components/QuickPreviewOverlay.vue";
-import { useQuickPreviewStore } from "../gallery/quickPreviewStore";
+import { useQuickPreviewShortcuts } from "../../shared/shortcuts/useQuickPreviewShortcuts";
 import { useCollectionStore } from "../collections/collectionStore";
 import { useFavoriteStore } from "../favorites/favoriteStore";
 import { useLibraryStore } from "../library/libraryStore";
 import { useThumbnailStore } from "../library/thumbnailStore";
 import type { ImageAsset } from "../library/types";
 import { useSmartCollectionStore } from "../smartCollections/smartCollectionStore";
+import { needsImageMetadata } from "../smartCollections/smartCollectionApi";
 import { useTagStore } from "../tags/tagStore";
 import { imageLibraryIdsFor, useViewerStore } from "../viewer/viewerStore";
 import { useSearchStore } from "./searchStore";
+import AnalysisCoverage from "../metadata/AnalysisCoverage.vue";
+import { useAnalysisStore } from "../metadata/analysisStore";
 
 const router = useRouter();
 const { t } = useI18n();
 const searchStore = useSearchStore();
+const analysis = useAnalysisStore();
 const libraryStore = useLibraryStore();
 const collectionStore = useCollectionStore();
 const smartCollectionStore = useSmartCollectionStore();
+const usesMetadata = computed(() => Boolean(searchStore.filters.metadata.minimumWidth
+  || searchStore.filters.metadata.orientation
+  || needsImageMetadata(smartCollectionStore.collections.find((c) => c.id === searchStore.filters.smartCollectionId)?.rule)));
+watch(() => analysis.revisions.metadata, () => {
+  if (usesMetadata.value && searchStore.hasSearched) void refresh();
+});
 const tagStore = useTagStore();
 const favoriteStore = useFavoriteStore();
 const thumbnailStore = useThumbnailStore();
-const quickPreviewStore = useQuickPreviewStore();
 const viewerStore = useViewerStore();
 const galleryGrid = ref<InstanceType<typeof GalleryGrid> | null>(null);
 const thumbnailWindowScope = "search";
-const selectedImageIds = ref<string[]>([]);
-const activeImageId = ref<string | null>(null);
-const previewAsset = computed(() =>
-  searchStore.assets.find((asset) => asset.id === quickPreviewStore.currentImageId) ?? null,
-);
+const {
+  quickPreviewStore, previewAsset, selectedImageIds, activeImageId, openPreview, navigatePreview, restoreSelection,
+} = useQuickPreviewShortcuts({ assets: () => searchStore.assets, galleryGrid, openFullViewer });
 const libraryOptions = computed<AppSelectOption[]>(() => [
   { value: "", label: t("search.allLibraries") },
   ...libraryStore.libraries.map((library) => ({ value: library.id, label: library.name })),
@@ -107,6 +114,10 @@ const selectedSmartCollectionId = computed({
 });
 const selectedTagIds = computed(() => new Set(searchStore.filters.tagIds));
 
+watch(() => searchStore.hasCriteria, (hasCriteria) => {
+  if (!hasCriteria && (searchStore.isLoading || searchStore.hasSearched)) void refresh();
+});
+
 watch(
   () => tagStore.tags.map((tag) => tag.id),
   (tagIds) => {
@@ -127,6 +138,7 @@ watch(
 );
 
 onMounted(async () => {
+  const viewerContext = viewerStore.consumeReturnContext("search");
   await Promise.all([
     libraryStore.loadLibraries(),
     collectionStore.load(),
@@ -134,22 +146,13 @@ onMounted(async () => {
     tagStore.load(),
     favoriteStore.load(),
   ]);
-  if (searchStore.hasCriteria) await refresh();
-
-  const viewerContext = viewerStore.consumeReturnContext("search");
-  if (!viewerContext?.search) return;
+  if (!viewerContext?.search) return refresh();
 
   searchStore.restoreViewContext(viewerContext.search);
   const validTagIds = new Set(tagStore.tags.map((tag) => tag.id));
   searchStore.filters.tagIds = searchStore.filters.tagIds.filter((id) => validTagIds.has(id));
   await refresh();
-  const availableIds = new Set(searchStore.assets.map((asset) => asset.id));
-  selectedImageIds.value = viewerContext.selectedImageIds.filter((id) => availableIds.has(id));
-  activeImageId.value = availableIds.has(viewerContext.activeImageId)
-    ? viewerContext.activeImageId
-    : selectedImageIds.value[0] ?? null;
-  await nextTick();
-  galleryGrid.value?.restoreScrollTop(viewerContext.scrollTop);
+  await restoreSelection(viewerContext);
 });
 
 onBeforeUnmount(() => {
@@ -185,12 +188,6 @@ function requestThumbnailWindow(window: { viewport: ImageAsset[]; prefetch: Imag
   void tagStore.loadImageTagsForImages([...window.viewport, ...window.prefetch].map((asset) => asset.id));
 }
 
-function openPreview(asset: ImageAsset) {
-  selectedImageIds.value = [asset.id];
-  activeImageId.value = asset.id;
-  void quickPreviewStore.open(asset);
-}
-
 async function openFullViewer(asset: ImageAsset) {
   const resultImageIds = searchStore.assets.map((item) => item.id);
   if (!resultImageIds.includes(asset.id)) return;
@@ -220,12 +217,6 @@ async function toggleFavorite(asset: ImageAsset) {
   await favoriteStore.toggle(asset.id);
   if (searchStore.filters.favoritesOnly) await refresh();
 }
-
-function navigatePreview(direction: -1 | 1) {
-  const currentIndex = searchStore.assets.findIndex((asset) => asset.id === quickPreviewStore.currentImageId);
-  const nextAsset = searchStore.assets[currentIndex + direction];
-  if (nextAsset) openPreview(nextAsset);
-}
 </script>
 
 <template>
@@ -236,6 +227,7 @@ function navigatePreview(direction: -1 | 1) {
           <h1>{{ $t('search.title') }}</h1>
           <p v-if="searchStore.hasSearched">{{ $t('search.resultCount', { count: searchStore.assets.length }) }}</p>
           <p v-else>{{ $t('search.subtitle') }}</p>
+          <AnalysisCoverage v-if="usesMetadata" kind="metadata" :library-id="searchStore.filters.libraryId" />
         </div>
         <div class="search-page__header-actions">
           <AppButton variant="secondary" :disabled="searchStore.isLoading" @click="refresh">
@@ -350,7 +342,7 @@ function navigatePreview(direction: -1 | 1) {
 .search-page {
   display: flex;
   flex-direction: column;
-  min-height: 100%;
+  height: 100%;
   padding: var(--iv-content-padding);
 }
 

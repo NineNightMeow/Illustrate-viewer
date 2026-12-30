@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-update-smart-collection"
+description = "Enables the update_smart_collection command without any pre-configured scope."
+commands.allow = ["update_smart_collection"]
+
+[[permission]]
+identifier = "deny-update-smart-collection"
+description = "Denies the update_smart_collection command without any pre-configured scope."
+commands.deny = ["update_smart_collection"]

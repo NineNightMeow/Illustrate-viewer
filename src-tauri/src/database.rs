@@ -15,6 +15,11 @@ use uuid::Uuid;
 
 use crate::{library::Library, scanner::ImageAsset};
 
+mod recovery;
+
+#[cfg(test)]
+mod performance;
+
 const DATABASE_FILE_NAME: &str = "metadata.sqlite3";
 const SCHEMA_VERSION: i64 = 9;
 
@@ -114,6 +119,7 @@ pub struct CollectionMembership {
     rename_all_fields = "camelCase"
 )]
 pub enum SmartCollectionRule {
+    All { rules: Vec<SmartCollectionRule> },
     LargeImages { minimum_pixels: u64 },
     MinimumWidth { minimum_width: u32 },
     MinimumHeight { minimum_height: u32 },
@@ -533,7 +539,20 @@ impl MetadataDatabase {
             ))
         })?;
 
-        Self::open_at(app_data_dir.join(DATABASE_FILE_NAME))
+        let path = app_data_dir.join(DATABASE_FILE_NAME);
+        if std::env::args_os().any(|arg| arg == "--restore-metadata") {
+            recovery::restore(&path)?;
+        }
+        let database = Self::open_at(path)?;
+        let store = app_data_dir.join(crate::library::STORE_FILE);
+        if !store.try_exists().map_err(recovery::io_error)? {
+            let libraries = recovery::library_records(&database.connection()?)?;
+            if !libraries.is_empty() {
+                crate::library::save_library_records(app, &libraries)
+                    .map_err(|err| MetadataDatabaseError::initialization(err.message))?;
+            }
+        }
+        Ok(database)
     }
 
     fn open_at(path: PathBuf) -> Result<Self, MetadataDatabaseError> {
@@ -546,6 +565,7 @@ impl MetadataDatabase {
             })?;
         }
 
+        recovery::check_startup_path(&path)?;
         let database = Self { path };
         let database_path = database.path.display().to_string();
         let parent_path = database
@@ -560,6 +580,14 @@ impl MetadataDatabase {
             ))
         })?;
         let current_version = schema_version(&connection)?;
+        if (1..=SCHEMA_VERSION).contains(&current_version) {
+            recovery::snapshot(
+                &database.path,
+                &connection,
+                current_version,
+                SystemTime::now(),
+            )?;
+        }
         migrate(&mut connection).map_err(|error| {
             MetadataDatabaseError::initialization(format!(
                 "Database migration v{current_version} -> v{SCHEMA_VERSION} failed: {}",
@@ -579,19 +607,8 @@ impl MetadataDatabase {
             upsert_library(&transaction, library)?;
         }
 
-        let retained_ids: HashSet<&str> = libraries
-            .iter()
-            .map(|library| library.id.as_str())
-            .collect();
-        let existing_ids = select_ids(&transaction, "SELECT id FROM libraries", None)?;
-        for id in existing_ids {
-            if !retained_ids.contains(id.as_str()) {
-                transaction
-                    .execute("DELETE FROM libraries WHERE id = ?1", [id])
-                    .map_err(database_operation_error)?;
-            }
-        }
-
+        // A missing or incomplete settings store is not a request to remove a
+        // library. Only remove_library handles explicit library deletions.
         transaction.commit().map_err(database_operation_error)
     }
 
@@ -612,10 +629,20 @@ impl MetadataDatabase {
         Ok(())
     }
 
-    pub fn sync_images_for_library(
+    #[cfg(test)]
+    fn sync_images_for_library(
         &self,
         library_id: &str,
         assets: &[ImageAsset],
+    ) -> Result<(), MetadataDatabaseError> {
+        self.sync_scan(library_id, assets, 0)
+    }
+
+    pub fn sync_scan(
+        &self,
+        library_id: &str,
+        assets: &[ImageAsset],
+        skipped_entries: u32,
     ) -> Result<(), MetadataDatabaseError> {
         if assets.iter().any(|asset| asset.library_id != library_id) {
             return Err(MetadataDatabaseError::operation(
@@ -628,13 +655,24 @@ impl MetadataDatabase {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(database_operation_error)?;
 
-        for asset in assets {
-            let size = to_sql_integer(asset.size, "image size")?;
-            let modified_at = to_sql_integer(asset.modified_at, "image modified time")?;
-            transaction
-                .execute(
-                    r#"
-                    INSERT INTO image_assets (
+        // Only this scan connection needs the trigger. Keep user relationships
+        // intact while invalidating derived data in the same transaction.
+        transaction
+            .execute_batch(
+                "CREATE TEMP TRIGGER invalidate_analysis AFTER UPDATE OF size, modified_at
+                 ON main.image_assets
+                 WHEN OLD.size <> NEW.size OR OLD.modified_at <> NEW.modified_at
+                 BEGIN
+                    DELETE FROM image_metadata WHERE image_id = OLD.id;
+                    DELETE FROM image_fingerprints WHERE image_id = OLD.id;
+                    DELETE FROM image_color_metadata WHERE image_id = OLD.id;
+                 END;",
+            )
+            .map_err(database_operation_error)?;
+        {
+            let mut upsert = transaction
+                .prepare(
+                    "INSERT INTO image_assets (
                         id, library_id, path, filename, extension, size, modified_at
                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                     ON CONFLICT(id) DO UPDATE SET
@@ -643,35 +681,43 @@ impl MetadataDatabase {
                         filename = excluded.filename,
                         extension = excluded.extension,
                         size = excluded.size,
-                        modified_at = excluded.modified_at
-                    "#,
-                    params![
+                        modified_at = excluded.modified_at",
+                )
+                .map_err(database_operation_error)?;
+            for asset in assets {
+                upsert
+                    .execute(params![
                         &asset.id,
                         &asset.library_id,
                         &asset.path,
                         &asset.filename,
                         &asset.extension,
-                        size,
-                        modified_at,
-                    ],
-                )
-                .map_err(database_operation_error)?;
-        }
-
-        let retained_ids: HashSet<&str> = assets.iter().map(|asset| asset.id.as_str()).collect();
-        let existing_ids = select_ids(
-            &transaction,
-            "SELECT id FROM image_assets WHERE library_id = ?1",
-            Some(library_id),
-        )?;
-        for id in existing_ids {
-            if !retained_ids.contains(id.as_str()) {
-                transaction
-                    .execute("DELETE FROM image_assets WHERE id = ?1", [id])
+                        to_sql_integer(asset.size, "image size")?,
+                        to_sql_integer(asset.modified_at, "image modified time")?,
+                    ])
                     .map_err(database_operation_error)?;
             }
         }
 
+        // A skipped subtree or a temporarily empty file cannot establish deletion.
+        if skipped_entries == 0 {
+            let retained: HashSet<&str> = assets.iter().map(|asset| asset.id.as_str()).collect();
+            let mut statement = transaction
+                .prepare("SELECT id FROM image_assets WHERE library_id = ?1")
+                .map_err(database_operation_error)?;
+            let existing = statement
+                .query_map([library_id], |row| row.get::<_, String>(0))
+                .map_err(database_operation_error)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(database_operation_error)?;
+            for id in existing {
+                if !retained.contains(id.as_str()) {
+                    transaction
+                        .execute("DELETE FROM image_assets WHERE id = ?1", [id])
+                        .map_err(database_operation_error)?;
+                }
+            }
+        }
         transaction.commit().map_err(database_operation_error)
     }
 
@@ -1603,7 +1649,22 @@ impl MetadataDatabase {
         collection_id: &str,
         name: &str,
     ) -> Result<SmartCollection, SmartCollectionCommandError> {
+        self.update_smart_collection(collection_id, name, None)
+    }
+
+    pub fn update_smart_collection(
+        &self,
+        collection_id: &str,
+        name: &str,
+        rule: Option<SmartCollectionRule>,
+    ) -> Result<SmartCollection, SmartCollectionCommandError> {
         let name = smart_collection_name(name)?;
+        let rule_payload = rule
+            .map(normalize_smart_collection_rule)
+            .transpose()?
+            .map(|rule| serde_json::to_string(&rule))
+            .transpose()
+            .map_err(|error| SmartCollectionCommandError::operation(error.to_string()))?;
         let mut connection = self.smart_collection_connection()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1614,8 +1675,8 @@ impl MetadataDatabase {
         }
         transaction
             .execute(
-                "UPDATE smart_collections SET name = ?1, updated_at = ?2 WHERE id = ?3",
-                params![name, smart_collection_timestamp()?, collection_id],
+                "UPDATE smart_collections SET name = ?1, updated_at = ?2, rule_payload = COALESCE(?4, rule_payload) WHERE id = ?3",
+                params![name, smart_collection_timestamp()?, collection_id, rule_payload],
             )
             .map_err(SmartCollectionCommandError::persistence)?;
         let values = transaction
@@ -1982,9 +2043,7 @@ impl MetadataDatabase {
             .filter(|id| !id.is_empty())
         {
             let rule = search_smart_collection_rule(&connection, smart_collection_id)?;
-            let (condition, value) = smart_collection_rule_condition(&rule);
-            let placeholder = next_search_value_placeholder(&mut values, value);
-            conditions.push(condition.replace("?1", &placeholder));
+            conditions.push(smart_collection_rule_condition(&rule, &mut values));
         }
         if let Some(library_id) = query
             .library_id
@@ -2059,7 +2118,7 @@ impl MetadataDatabase {
             .map_err(SearchCommandError::persistence)
     }
 
-    fn connection(&self) -> Result<Connection, MetadataDatabaseError> {
+    pub(crate) fn connection(&self) -> Result<Connection, MetadataDatabaseError> {
         let connection = Connection::open(&self.path).map_err(database_operation_error)?;
         connection
             .busy_timeout(Duration::from_secs(5))
@@ -2283,7 +2342,9 @@ fn migrate(connection: &mut Connection) -> Result<(), MetadataDatabaseError> {
             .map_err(database_operation_error)?;
     }
 
-    if current_version > 0 && current_version < 4 {
+    // The scan invalidation trigger also needs these tables on databases
+    // whose earlier migration only partially populated the current schema.
+    if current_version > 0 {
         transaction
             .execute_batch(
                 r#"
@@ -2381,6 +2442,11 @@ fn migrate(connection: &mut Connection) -> Result<(), MetadataDatabaseError> {
     // Repair databases produced by interrupted or older migrations. A database
     // can report the latest user_version while still missing a table or column.
     repair_current_schema(&transaction)?;
+    transaction
+        .execute_batch(
+            "CREATE INDEX IF NOT EXISTS image_assets_library_cursor ON image_assets(library_id, id);",
+        )
+        .map_err(database_operation_error)?;
     validate_current_schema(&transaction, current_version)?;
 
     transaction
@@ -2594,28 +2660,6 @@ fn upsert_library(
     Ok(())
 }
 
-fn select_ids(
-    transaction: &Transaction<'_>,
-    query: &str,
-    library_id: Option<&str>,
-) -> Result<Vec<String>, MetadataDatabaseError> {
-    let mut statement = transaction
-        .prepare(query)
-        .map_err(database_operation_error)?;
-    let rows = match library_id {
-        Some(library_id) => statement.query_map([library_id], read_id),
-        None => statement.query_map([], read_id),
-    }
-    .map_err(database_operation_error)?;
-
-    rows.collect::<Result<Vec<String>, _>>()
-        .map_err(database_operation_error)
-}
-
-fn read_id(row: &rusqlite::Row<'_>) -> rusqlite::Result<String> {
-    row.get(0)
-}
-
 fn schema_version(connection: &Connection) -> Result<i64, MetadataDatabaseError> {
     connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -2758,6 +2802,31 @@ fn normalize_smart_collection_rule(
     rule: SmartCollectionRule,
 ) -> Result<SmartCollectionRule, SmartCollectionCommandError> {
     match rule {
+        SmartCollectionRule::All { rules } => {
+            let mut kinds = HashSet::new();
+            if !(2..=8).contains(&rules.len())
+                || rules.iter().any(|rule| {
+                    matches!(rule, SmartCollectionRule::All { .. })
+                        || !kinds.insert(std::mem::discriminant(rule))
+                })
+            {
+                return Err(SmartCollectionCommandError::invalid_rule());
+            }
+            let rules = rules
+                .into_iter()
+                .map(normalize_smart_collection_rule)
+                .collect::<Result<Vec<_>, _>>()?;
+            let incompatible_orientation = rules.contains(&SmartCollectionRule::Landscape)
+                && rules.contains(&SmartCollectionRule::Portrait);
+            let incompatible_format = rules.contains(&SmartCollectionRule::TransparentPng)
+                && rules.iter().any(|rule| {
+                    matches!(rule, SmartCollectionRule::Format { extension } if extension != "png")
+                });
+            if incompatible_orientation || incompatible_format {
+                return Err(SmartCollectionCommandError::invalid_rule());
+            }
+            Ok(SmartCollectionRule::All { rules })
+        }
         SmartCollectionRule::LargeImages { minimum_pixels }
             if (1..=1_000_000_000).contains(&minimum_pixels) =>
         {
@@ -2858,7 +2927,8 @@ fn smart_collection_images(
     connection: &Connection,
     rule: &SmartCollectionRule,
 ) -> Result<Vec<ImageAsset>, SmartCollectionCommandError> {
-    let (condition, value) = smart_collection_rule_condition(rule);
+    let mut values = Vec::new();
+    let condition = smart_collection_rule_condition(rule, &mut values);
     let mut statement = connection
         .prepare(&format!(
             r#"
@@ -2873,7 +2943,7 @@ fn smart_collection_images(
         ))
         .map_err(SmartCollectionCommandError::persistence)?;
     let rows = statement
-        .query_map(params_from_iter([value]), |row| {
+        .query_map(params_from_iter(values), |row| {
             Ok(ImageAsset {
                 id: row.get(0)?,
                 library_id: row.get(1)?,
@@ -2890,40 +2960,39 @@ fn smart_collection_images(
         .map_err(SmartCollectionCommandError::persistence)
 }
 
-fn smart_collection_rule_condition(rule: &SmartCollectionRule) -> (&'static str, Value) {
+fn smart_collection_rule_condition(rule: &SmartCollectionRule, values: &mut Vec<Value>) -> String {
     match rule {
-        SmartCollectionRule::LargeImages { minimum_pixels } => (
-            "image_metadata.status = 'ready' AND CAST(image_metadata.width AS REAL) * CAST(image_metadata.height AS REAL) >= ?1",
-            Value::Real(*minimum_pixels as f64),
+        SmartCollectionRule::All { rules } => rules
+            .iter()
+            .map(|rule| smart_collection_rule_condition(rule, values))
+            .collect::<Vec<_>>()
+            .join(" AND "),
+        SmartCollectionRule::LargeImages { minimum_pixels } => format!(
+            "image_metadata.status = 'ready' AND CAST(image_metadata.width AS REAL) * CAST(image_metadata.height AS REAL) >= {}",
+            next_search_value_placeholder(values, Value::Real(*minimum_pixels as f64)),
         ),
-        SmartCollectionRule::MinimumWidth { minimum_width } => (
-            "image_metadata.status = 'ready' AND image_metadata.width >= ?1",
-            Value::Integer(i64::from(*minimum_width)),
+        SmartCollectionRule::MinimumWidth { minimum_width } => format!(
+            "image_metadata.status = 'ready' AND image_metadata.width >= {}",
+            next_search_value_placeholder(values, Value::Integer(i64::from(*minimum_width))),
         ),
-        SmartCollectionRule::MinimumHeight { minimum_height } => (
-            "image_metadata.status = 'ready' AND image_metadata.height >= ?1",
-            Value::Integer(i64::from(*minimum_height)),
+        SmartCollectionRule::MinimumHeight { minimum_height } => format!(
+            "image_metadata.status = 'ready' AND image_metadata.height >= {}",
+            next_search_value_placeholder(values, Value::Integer(i64::from(*minimum_height))),
         ),
-        SmartCollectionRule::Format { extension } => (
-            "LOWER(image_assets.extension) = ?1",
-            Value::Text(extension.clone()),
-        ),
-        SmartCollectionRule::Landscape => (
-            "image_metadata.status = 'ready' AND image_metadata.width > image_metadata.height AND ?1 = 1",
-            Value::Integer(1),
-        ),
-        SmartCollectionRule::Portrait => (
-            "image_metadata.status = 'ready' AND image_metadata.height > image_metadata.width AND ?1 = 1",
-            Value::Integer(1),
-        ),
-        SmartCollectionRule::TransparentPng => (
-            "image_metadata.status = 'ready' AND image_metadata.has_alpha = 1 AND LOWER(image_assets.extension) = 'png' AND ?1 = 1",
-            Value::Integer(1),
-        ),
-        SmartCollectionRule::Favorite => (
-            "EXISTS(SELECT 1 FROM favorites WHERE favorites.image_id = image_assets.id) AND ?1 = 1",
-            Value::Integer(1),
-        ),
+        SmartCollectionRule::Format { extension } => {
+            let placeholders = format_aliases(extension)
+                .into_iter()
+                .map(|ext| next_search_placeholder(values, ext))
+                .collect::<Vec<_>>();
+            format!("LOWER(image_assets.extension) IN ({})", placeholders.join(", "))
+        }
+        SmartCollectionRule::Landscape =>
+            "image_metadata.status = 'ready' AND image_metadata.width > image_metadata.height".to_owned(),
+        SmartCollectionRule::Portrait =>
+            "image_metadata.status = 'ready' AND image_metadata.height > image_metadata.width".to_owned(),
+        SmartCollectionRule::TransparentPng =>
+            "image_metadata.status = 'ready' AND image_metadata.has_alpha = 1 AND LOWER(image_assets.extension) = 'png'".to_owned(),
+        SmartCollectionRule::Favorite => favorite_search_condition(true),
     }
 }
 
@@ -3596,6 +3665,66 @@ mod tests {
     }
 
     #[test]
+    fn partial_scan_and_missing_library_settings_preserve_relationships() {
+        let (directory, db) = test_database();
+        db.sync_library(&library("lib", "pictures")).unwrap();
+        let skipped = asset("original", "lib", "pictures/original.png");
+        let new_image = asset("new", "lib", "pictures/new.png");
+        db.sync_scan("lib", std::slice::from_ref(&skipped), 0)
+            .unwrap();
+        db.add_favorite("original").unwrap();
+        let collection = db.create_collection("Keep").unwrap();
+        db.add_image_to_collection(&collection.id, "original")
+            .unwrap();
+        let tag = db.create_tag("Review").unwrap();
+        db.add_tag_to_image(&tag.id, "original").unwrap();
+
+        db.sync_libraries(&[]).unwrap();
+        db.sync_scan("lib", &[], 1).unwrap();
+        db.sync_scan("lib", std::slice::from_ref(&new_image), 2)
+            .unwrap();
+        assert!(db.find_image_asset("new").unwrap().is_some());
+        db.sync_scan("lib", &[skipped, new_image], 0).unwrap();
+        assert!(db.is_favorite("original").unwrap());
+        assert_eq!(db.list_collection_images(&collection.id).unwrap().len(), 1);
+        assert_eq!(db.list_image_tags("original").unwrap()[0].id, tag.id);
+        db.sync_scan("lib", &[], 0).unwrap();
+        assert!(db.list_favorites().unwrap().is_empty());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn changed_source_invalidates_analysis_but_keeps_favorites() {
+        let (directory, db) = test_database();
+        db.sync_library(&library("lib", "pictures")).unwrap();
+        let mut image = asset("image", "lib", "pictures/one.png");
+        db.sync_scan("lib", std::slice::from_ref(&image), 0)
+            .unwrap();
+        db.add_favorite("image").unwrap();
+        for change_size in [true, false] {
+            db.replace_image_metadata(&ready_image_metadata("image"))
+                .unwrap();
+            db.replace_image_fingerprint(&image_fingerprint("image", &"a".repeat(64)))
+                .unwrap();
+            db.sync_scan("lib", std::slice::from_ref(&image), 0)
+                .unwrap();
+            assert!(db.get_image_metadata("image").unwrap().is_some());
+            assert!(db.get_image_fingerprint("image").unwrap().is_some());
+            if change_size {
+                image.size += 1;
+            } else {
+                image.modified_at += 1;
+            }
+            db.sync_scan("lib", std::slice::from_ref(&image), 1)
+                .unwrap();
+            assert!(db.get_image_metadata("image").unwrap().is_none());
+            assert!(db.get_image_fingerprint("image").unwrap().is_none());
+            assert!(db.is_favorite("image").unwrap());
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn favorites_persist_idempotently_and_follow_library_deletion() {
         let (directory, database) = test_database();
         database
@@ -3757,6 +3886,7 @@ mod tests {
         connection
             .execute_batch(
                 r#"
+                CREATE TABLE image_assets (id TEXT PRIMARY KEY, library_id TEXT NOT NULL);
                 CREATE TABLE image_color_metadata (
                     image_id TEXT PRIMARY KEY NOT NULL,
                     color_count INTEGER NOT NULL,
@@ -4079,6 +4209,13 @@ mod tests {
 
         let database =
             MetadataDatabase::open_at(database_path.clone()).expect("repair latest schema");
+        database
+            .sync_scan(
+                "library-1",
+                &[asset("image-1", "library-1", "image.png")],
+                0,
+            )
+            .expect("scan after repairing missing analysis tables");
         assert_eq!(
             database
                 .get_image_metadata("image-1")
@@ -4359,6 +4496,84 @@ mod tests {
         );
         drop(database);
         fs::remove_dir_all(directory).expect("remove test database");
+    }
+
+    #[test]
+    fn smart_collection_edits_apply_all_conditions_and_preserve_existing_references() {
+        use SmartCollectionRule::*;
+        let (directory, database) = test_database();
+        database
+            .sync_libraries(&[library("lib", "C:/Art")])
+            .unwrap();
+        let mut jpg = asset("jpg", "lib", "C:/Art/first.jpg");
+        jpg.extension = "jpg".to_owned();
+        let mut jpeg = asset("jpeg", "lib", "C:/Art/second.jpeg");
+        jpeg.extension = "jpeg".to_owned();
+        let png = asset("png", "lib", "C:/Art/third.png");
+        database
+            .sync_images_for_library("lib", &[jpg, jpeg, png])
+            .unwrap();
+        for id in ["jpg", "jpeg", "png"] {
+            database
+                .replace_image_metadata(&ready_image_metadata(id))
+                .unwrap();
+        }
+        database.add_favorite("jpeg").unwrap();
+        database.add_favorite("png").unwrap();
+        let original = database.create_smart_collection("Saved", Favorite).unwrap();
+        let rule: SmartCollectionRule = serde_json::from_str(
+            r#"{"kind":"all","rules":[{"kind":"format","extension":".JPG"},{"kind":"minimumWidth","minimumWidth":1500},{"kind":"favorite"}]}"#,
+        ).unwrap();
+        let updated = database
+            .update_smart_collection(&original.id, "Wide JPG", Some(rule))
+            .unwrap();
+        assert_eq!(updated.id, original.id);
+        assert_eq!(updated.created_at, original.created_at);
+        assert_eq!(updated.name, "Wide JPG");
+        let results = database.list_smart_collection_images(&original.id).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, "jpeg");
+        assert_eq!(
+            query_ids(
+                &database,
+                ImageSearchQuery {
+                    formats: vec!["jpeg".to_owned()],
+                    library_id: Some("lib".to_owned()),
+                    smart_collection_id: Some(original.id.clone()),
+                    ..ImageSearchQuery::default()
+                }
+            ),
+            vec!["jpeg"]
+        );
+        for invalid in [
+            vec![],
+            vec![Favorite, Favorite],
+            vec![Portrait, Landscape],
+            vec![Favorite, MinimumWidth { minimum_width: 0 }],
+            vec![
+                Favorite,
+                All {
+                    rules: vec![Portrait, TransparentPng],
+                },
+            ],
+            vec![
+                TransparentPng,
+                Format {
+                    extension: "gif".into(),
+                },
+            ],
+        ] {
+            assert_eq!(
+                database
+                    .update_smart_collection(&original.id, "Bad", Some(All { rules: invalid }))
+                    .unwrap_err()
+                    .code,
+                "invalid_smart_collection_rule"
+            );
+        }
+        assert_eq!(database.list_smart_collections().unwrap(), vec![updated]);
+        drop(database);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-collection-memberships"
+description = "Enables the list_collection_memberships command without any pre-configured scope."
+commands.allow = ["list_collection_memberships"]
+
+[[permission]]
+identifier = "deny-list-collection-memberships"
+description = "Denies the list_collection_memberships command without any pre-configured scope."
+commands.deny = ["list_collection_memberships"]

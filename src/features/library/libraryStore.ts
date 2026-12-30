@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { defineStore } from "pinia";
 import { shallowReactive } from "vue";
+import { useAnalysisStore } from "../metadata/analysisStore";
 import type {
   FolderSelection,
   ImageAsset,
@@ -83,7 +84,7 @@ export const useLibraryStore = defineStore("library", {
     // Asset lists are replaced as complete scan results; individual assets never mutate in Vue.
     // Keeping the container shallow prevents a large library from becoming a deep reactive tree.
     assetsByLibrary: shallowReactive({}) as Record<string, ImageAsset[]>,
-    scannerStates: {} as Record<string, ScannerState>,
+    scannerStates: {} as Record<string, ScannerState & { skippedEntries?: number }>,
   }),
   actions: {
     async loadLibraries() {
@@ -115,6 +116,7 @@ export const useLibraryStore = defineStore("library", {
           ...this.libraries.filter((item) => item.id !== library.id),
           library,
         ]);
+        void this.scanLibrary(library.id);
       } catch (error) {
         this.error = errorCode(error);
       } finally {
@@ -129,6 +131,7 @@ export const useLibraryStore = defineStore("library", {
 
       try {
         await invoke("remove_library", { id });
+        useAnalysisStore().remove(id);
         this.libraries = this.libraries.filter((library) => library.id !== id);
         delete this.assetsByLibrary[id];
         delete this.scannerStates[id];
@@ -166,19 +169,26 @@ export const useLibraryStore = defineStore("library", {
 
       try {
         const result = await invoke<ScanResult>("scan_library", { libraryId });
+        if (!this.libraries.some((library) => library.id === libraryId)) return;
         const count = result.assets.length;
+        const analysis = useAnalysisStore();
+        analysis.remove(libraryId);
+        void analysis.refresh();
+        if (count && !result.skippedEntries) analysis.start(libraryId, "metadata");
 
         this.assetsByLibrary[libraryId] = result.assets;
         this.scannerStates[libraryId] = {
           ...scannerState("completed"),
           total: count,
           current: count,
+          skippedEntries: result.skippedEntries,
         };
         this.libraries = sortLibraries([
           ...this.libraries.filter((library) => library.id !== result.library.id),
           result.library,
         ]);
       } catch (error) {
+        if (!this.libraries.some((library) => library.id === libraryId)) return;
         delete this.assetsByLibrary[libraryId];
         this.scannerStates[libraryId] = scannerState("error", scannerErrorCode(error));
       }

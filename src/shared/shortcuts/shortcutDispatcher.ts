@@ -32,7 +32,10 @@ export class ShortcutDispatcher {
   }
 
   dispatch(event: KeyboardEvent) {
-    if (event.defaultPrevented) return false;
+    if (event.defaultPrevented || event.isComposing || event.metaKey) return false;
+    // Reka dialogs own the keyboard, including Escape and global search.
+    if (typeof document !== "undefined"
+      && document.querySelector('[role="dialog"]:not(.quick-preview), [role="alertdialog"]')) return false;
     const normalized = normalizeShortcut(event);
     const activeScope = this.activeScope;
     const activeScopes: ShortcutScope[] = activeScope
@@ -43,12 +46,22 @@ export class ShortcutDispatcher {
       const scope = activeScopes[index];
       const definition = shortcutDefinitions.find((item) =>
         item.scope === scope
-        && item.keys.some((key) => normalizeKeyCombination(key) === normalized)
-        && (item.allowRepeat !== false || !event.repeat),
+        && item.keys.some((key) => normalizeKeyCombination(key) === normalized),
       );
       const handler = definition ? this.registrations.get(scope)?.get(definition.id) : undefined;
       if (!definition || !handler) continue;
       if (isEditableTarget(event.target) && !definition.allowInInput) continue;
+      if (scope === "global" && typeof document !== "undefined" && document.querySelector(".quick-preview")) return false;
+      if (scope === "gallery" && (normalized === "Space" || normalized === "Enter")
+        && typeof HTMLElement !== "undefined" && event.target instanceof HTMLElement
+        && event.target.closest("button, a[href], [role='button']")
+        && !event.target.closest(".gallery-item__button, .quick-preview")) return false;
+
+      if (event.repeat && definition.allowRepeat === false) {
+        // A held Space would otherwise scroll or synthesize a button click on release.
+        if (normalized === "Space") event.preventDefault();
+        return false;
+      }
 
       const handled = handler(event, definition);
       if (handled === false) return false;

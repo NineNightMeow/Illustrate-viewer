@@ -14,14 +14,15 @@ test("release metadata uses the formal product identity", () => {
   const about = read("src/features/settings/SettingsPage.vue");
   const readme = read("README.md");
 
-  assert.equal(packageJson.version, "0.1.0");
+  assert.equal(packageJson.version, "0.1.1");
   assert.equal(packageJson.description, "Illustrate Viewer desktop image library");
   assert.equal(tauri.productName, "Illustrate Viewer");
-  assert.equal(tauri.version, "0.1.0");
+  assert.equal(tauri.version, packageJson.version);
   assert.equal(tauri.identifier, "com.illustrateviewer.desktop");
   assert.equal(tauri.app.windows[0].title, "Illustrate Viewer");
   assert.match(cargo, /name = "illustrate-viewer"/);
-  assert.match(cargo, /version = "0.1.0"/);
+  assert.equal(cargo.match(/^version = "([^"]+)"/m)?.[1], packageJson.version);
+  assert.ok(about.includes(`ref("${packageJson.version}")`));
   assert.match(index, /<title>Illustrate Viewer<\/title>/);
   assert.match(reference, /<title>Illustrate Viewer Reference Window<\/title>/);
   assert.ok(about.includes("$t('app.name')"));

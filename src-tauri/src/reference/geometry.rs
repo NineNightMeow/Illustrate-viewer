@@ -135,7 +135,12 @@ pub fn restore_geometry(
         return None;
     }
 
-    let monitor = select_monitor(geometry.monitor.as_ref()?, monitors, primary_monitor)?;
+    let monitor = geometry
+        .monitor
+        .as_ref()
+        .and_then(|identity| select_monitor(identity, monitors))
+        .or_else(|| primary_monitor.filter(|monitor| monitor.is_valid()))
+        .or_else(|| monitors.iter().find(|monitor| monitor.is_valid()))?;
     let scale_factor = monitor.scale_factor;
     let width = clamp_size(
         geometry.width,
@@ -156,16 +161,29 @@ pub fn restore_geometry(
         .min(height)
         .min(monitor.work_height);
 
+    // Older records have no monitor-relative origin. Keep their logical size
+    // without interpreting desktop coordinates as offsets on a new display.
+    let (offset_x, offset_y) = if geometry.monitor.is_some() {
+        (
+            logical_to_physical_signed(geometry.x, scale_factor),
+            logical_to_physical_signed(geometry.y, scale_factor),
+        )
+    } else {
+        (
+            i64::from((monitor.work_width - width) / 2),
+            i64::from((monitor.work_height - height) / 2),
+        )
+    };
     Some(PhysicalWindowGeometry {
         x: clamp_axis(
-            i64::from(monitor.work_x) + logical_to_physical_signed(geometry.x, scale_factor),
+            i64::from(monitor.work_x) + offset_x,
             i64::from(monitor.work_x),
             i64::from(monitor.work_width),
             i64::from(width),
             i64::from(visible_width),
         ),
         y: clamp_axis(
-            i64::from(monitor.work_y) + logical_to_physical_signed(geometry.y, scale_factor),
+            i64::from(monitor.work_y) + offset_y,
             i64::from(monitor.work_y),
             i64::from(monitor.work_height),
             i64::from(height),
@@ -179,8 +197,8 @@ pub fn restore_geometry(
 fn select_monitor<'a>(
     identity: &MonitorIdentity,
     monitors: &'a [MonitorWorkArea],
-    primary_monitor: Option<&'a MonitorWorkArea>,
 ) -> Option<&'a MonitorWorkArea> {
+    let mut valid = monitors.iter().filter(|monitor| monitor.is_valid());
     let named = identity.name.as_deref().filter(|name| !name.is_empty());
     let exact_signature = |monitor: &&MonitorWorkArea| {
         monitor.position_x == identity.position_x
@@ -190,25 +208,21 @@ fn select_monitor<'a>(
     };
 
     if let Some(name) = named {
-        if let Some(monitor) = monitors
-            .iter()
+        if let Some(monitor) = valid
+            .clone()
             .find(|monitor| monitor.name.as_deref() == Some(name) && exact_signature(monitor))
         {
             return Some(monitor);
         }
-        if let Some(monitor) = monitors
-            .iter()
+        if let Some(monitor) = valid
+            .clone()
             .filter(|monitor| monitor.name.as_deref() == Some(name))
             .min_by_key(|monitor| monitor_signature_distance(monitor, identity))
         {
             return Some(monitor);
         }
     }
-    if let Some(monitor) = monitors.iter().find(exact_signature) {
-        return Some(monitor);
-    }
-
-    primary_monitor.or_else(|| monitors.first())
+    valid.find(exact_signature)
 }
 
 fn monitor_signature_distance(monitor: &MonitorWorkArea, identity: &MonitorIdentity) -> u64 {
@@ -268,9 +282,11 @@ mod tests {
         }
     }
 
+    const SCALES: [f64; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
+
     #[test]
     fn round_trips_logical_geometry_at_all_supported_dpi_scales() {
-        for scale_factor in [1.0, 1.25, 1.5, 1.75, 2.0] {
+        for scale_factor in SCALES {
             let display = MonitorWorkArea {
                 width: 3_840,
                 height: 2_160,
@@ -293,6 +309,90 @@ mod tests {
             assert_eq!(restored.width, (720.0 * scale_factor).round() as u32);
             assert_eq!(restored.height, (540.0 * scale_factor).round() as u32);
         }
+    }
+
+    #[test]
+    fn mixed_dpi_preserves_offsets_when_monitor_moves_above_and_left_of_primary() {
+        for source_scale in SCALES {
+            let source = MonitorWorkArea {
+                work_x: 1_968,
+                work_width: 1_872,
+                ..monitor("Tablet", 1_920, source_scale)
+            };
+            let saved = capture_geometry(
+                &source,
+                source.work_x + (120.0 * source_scale) as i32,
+                source.work_y + (80.0 * source_scale) as i32,
+                (640.0 * source_scale) as u32,
+                (360.0 * source_scale) as u32,
+            )
+            .unwrap();
+            for target_scale in SCALES {
+                let primary = monitor("Primary", 0, 1.0);
+                let moved = MonitorWorkArea {
+                    position_y: -1_440,
+                    width: 2_560,
+                    height: 1_440,
+                    work_x: -2_520,
+                    work_y: -1_376,
+                    work_width: 2_520,
+                    work_height: 1_376,
+                    ..monitor("Tablet", -2_560, target_scale)
+                };
+                let restored =
+                    restore_geometry(&saved, &[primary.clone(), moved.clone()], Some(&primary))
+                        .unwrap();
+                assert_eq!(restored.x, moved.work_x + (120.0 * target_scale) as i32);
+                assert_eq!(restored.y, moved.work_y + (80.0 * target_scale) as i32);
+                assert_eq!(restored.width, (640.0 * target_scale) as u32);
+                assert_eq!(restored.height, (360.0 * target_scale) as u32);
+            }
+        }
+    }
+
+    #[test]
+    fn disconnected_monitor_clamps_both_edges_on_smaller_primary_at_every_scale() {
+        for source_scale in SCALES {
+            let source = monitor("Removed", -1_920, source_scale);
+            let saved = capture_geometry(&source, -20_000, 20_000, 1_800, 1_000).unwrap();
+            for target_scale in SCALES {
+                let primary = MonitorWorkArea {
+                    work_x: 48,
+                    work_y: 40,
+                    work_width: 840,
+                    work_height: 480,
+                    ..monitor("Primary", 0, target_scale)
+                };
+                let other = monitor("Other", 1_920, 1.0);
+                let restored =
+                    restore_geometry(&saved, &[other, primary.clone()], Some(&primary)).unwrap();
+                assert_eq!((restored.width, restored.height), (840, 480));
+                let visible_width = restored.x + restored.width as i32 - primary.work_x;
+                let visible_height = primary.work_y + primary.work_height as i32 - restored.y;
+                assert_eq!(visible_width, (96.0 * target_scale) as i32);
+                assert_eq!(visible_height, (48.0 * target_scale) as i32);
+            }
+        }
+    }
+
+    #[test]
+    fn ignores_invalid_work_areas_and_centers_legacy_records_on_a_valid_monitor() {
+        let display = monitor("Original", 1_920, 1.0);
+        let mut saved = capture_geometry(&display, 2_000, 50, 640, 360).unwrap();
+        let invalid = MonitorWorkArea {
+            work_width: 0,
+            ..display
+        };
+        let primary = monitor("Primary", 0, 1.5);
+        assert!(restore_geometry(&saved, std::slice::from_ref(&invalid), Some(&invalid)).is_none());
+        let restored =
+            restore_geometry(&saved, std::slice::from_ref(&invalid), Some(&primary)).unwrap();
+        assert_eq!((restored.x, restored.y), (120, 75));
+
+        saved.monitor = None;
+        let restored = restore_geometry(&saved, &[primary], Some(&invalid)).unwrap();
+        assert_eq!((restored.width, restored.height), (960, 540));
+        assert_eq!((restored.x, restored.y), (480, 250));
     }
 
     #[test]

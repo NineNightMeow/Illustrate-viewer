@@ -63,6 +63,8 @@ export const useSearchStore = defineStore("search", {
       const request = ++searchRequestSequence;
       if (!this.hasCriteria) {
         this.assets = [];
+        this.isLoading = false;
+        this.error = null;
         this.hasSearched = false;
         return [] as ImageAsset[];
       }

@@ -1,6 +1,6 @@
 <br />
 <p align="center">
-    <img src="https://github.com/NineNightMeow/Illustrate-viewer/raw/main/logos/logo.png" alt="hero" width="250" height="250">
+    <img src="./logos/logo,transparent.png" alt="hero" width="250" height="250">
   <h2 align="center" style="font-weight: 600">Illustrate Viewer</h2>
   <p align="center">
     <a href="https://github.com/NineNightMeow/Illustrate-viewer/releases/latest"><img src="https://img.shields.io/github/v/release/NineNightMeow/Illustrate-viewer?style=flat-square" /></a>
@@ -59,6 +59,10 @@
 - 🔒 本地运行，不依赖云端服务
 - 🚀 基于Vue 3+TypeScript+Tauri 2轻量化构建
 
+## 0.1.1
+
+修复图库扫描不完整时整理数据丢失、画廊滚动空白和大图预览偏移。智能集合支持编辑多条条件，图库卡片可查看分析进度并启动重复检测。详见[更新说明与恢复步骤](docs/RELEASE_NOTES_v0.1.1.md)。
+
 ## 📢 Todo List
 
 - [x] 🖼️ 本地文件夹图库
@@ -98,7 +102,6 @@
 - [ ] 📥 可选的外部图片下载 / 收藏到本地工作流
 - [ ] 🧩 插件 / Provider 扩展接口
 - [ ] ☁️ 可选的跨设备元数据同步
-- [ ] 🧪 更完整的 10k+ 图片真实环境性能验证
 - [ ] 🖥️ 更完整的多显示器 / 混合 DPI 验证
 - [ ] 📦 正式发布与后续更新机制
 - [ ] 🖥️ 跨平台支持（Windows / macOS / Linux）
